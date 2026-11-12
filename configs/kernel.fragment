@@ -1,0 +1,78 @@
+# TensorOS kernel config fragment, applied on top of x86_64_defconfig
+# by scripts/01_build_kernel.sh via scripts/config.
+#
+# Syntax:  CONFIG_FOO=y | CONFIG_FOO=m | CONFIG_FOO="string" | # CONFIG_FOO is not set
+# Every line here is checked after olddefconfig; the build fails if Kconfig
+# dependencies silently overrode a value.
+
+# --- Identity ---
+CONFIG_LOCALVERSION="-tensoros"
+# CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
+
+# --- Boot: initramfs, devtmpfs, serial console ---
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_TMPFS=y
+CONFIG_BINFMT_ELF=y
+CONFIG_BINFMT_SCRIPT=y
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y
+
+# --- Scheduling: low-latency, fully preemptible ---
+# CONFIG_PREEMPT_NONE is not set
+# CONFIG_PREEMPT_VOLUNTARY is not set
+CONFIG_PREEMPT=y
+CONFIG_HZ_1000=y
+
+# --- Loadable modules + PCIe (Phase 2 NVIDIA modules) ---
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_PCI=y
+CONFIG_PCIEPORTBUS=y
+
+# --- Networking needed by udhcpc and llama-server ---
+CONFIG_NET=y
+CONFIG_INET=y
+CONFIG_UNIX=y
+CONFIG_PACKET=y
+CONFIG_E1000=y
+CONFIG_E1000E=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_NET=y
+
+# --- Stripped: sound ---
+# CONFIG_SOUND is not set
+
+# --- Stripped: DRM / framebuffers / logo (keep plain VGA text console) ---
+# CONFIG_DRM is not set
+# CONFIG_FB is not set
+# CONFIG_LOGO is not set
+# CONFIG_AGP is not set
+
+# --- Stripped: wireless / bluetooth / NFC / ham radio ---
+# CONFIG_WLAN is not set
+# CONFIG_WIRELESS is not set
+# CONFIG_CFG80211 is not set
+# CONFIG_BT is not set
+# CONFIG_NFC is not set
+# CONFIG_HAMRADIO is not set
+# CONFIG_RFKILL is not set
+
+# --- Stripped: USB HID / printers ---
+# CONFIG_USB_PRINTER is not set
+# CONFIG_USB_HID is not set
+
+# --- Stripped: legacy peripherals and input devices ---
+# CONFIG_PARPORT is not set
+# CONFIG_PCCARD is not set
+# CONFIG_BLK_DEV_FD is not set
+# CONFIG_INPUT_JOYSTICK is not set
+# CONFIG_INPUT_TABLET is not set
+# CONFIG_INPUT_TOUCHSCREEN is not set
+# CONFIG_INPUT_MOUSE is not set

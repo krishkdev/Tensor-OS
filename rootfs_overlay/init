@@ -1,0 +1,77 @@
+#!/bin/sh
+# TensorOS PID 1.
+#
+# Kernel command-line options read here:
+#   tensoros.smoke=1   run a self-test, print TENSOROS_SMOKE_PASS/FAIL, power off
+#   tensoros.nonet=1   skip DHCP
+
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export HOME=/root TERM=linux
+
+# First thing: record how long the kernel took to hand over to us.
+mount -t proc proc /proc
+T_INIT=$(cut -d' ' -f1 /proc/uptime)
+
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null   # may already be mounted
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=0755 tmpfs /run
+
+CMDLINE=$(cat /proc/cmdline)
+has_opt() { case " $CMDLINE " in *" $1 "*) return 0 ;; esac; return 1; }
+
+hostname -F /etc/hostname
+echo 0 > /proc/sys/kernel/printk_ratelimit 2>/dev/null
+
+# --- Network -----------------------------------------------------------------
+ip link set lo up
+NET_STATUS="skipped"
+if ! has_opt tensoros.nonet=1; then
+  if [ -e /sys/class/net/eth0 ]; then
+    ip link set eth0 up
+    if udhcpc -i eth0 -n -q -t 5 -T 2 -s /usr/share/udhcpc/default.script >/tmp/udhcpc.log 2>&1; then
+      NET_STATUS="eth0 $(ip -4 -o addr show eth0 | awk '{print $4}')"
+    else
+      NET_STATUS="eth0 DHCP FAILED (see /tmp/udhcpc.log)"
+    fi
+  else
+    NET_STATUS="no eth0 found"
+  fi
+fi
+T_NET=$(cut -d' ' -f1 /proc/uptime)
+
+# --- glibc runtime check (Phase 2 needs dynamic glibc binaries to run) -------
+if GLIBC_STATUS=$(/usr/bin/tensoros-glibc-test 2>&1); then :; else
+  GLIBC_STATUS="FAILED: $GLIBC_STATUS"
+fi
+
+# --- Banner ------------------------------------------------------------------
+cat /etc/tensoros-banner
+echo "  $(cat /etc/tensoros-release) | kernel $(uname -r)"
+echo "  kernel -> /init : ${T_INIT}s"
+echo "  network ready   : ${T_NET}s  ($NET_STATUS)"
+echo "  glibc runtime   : $GLIBC_STATUS"
+echo
+
+# --- Smoke test mode -----------------------------------------------------------
+if has_opt tensoros.smoke=1; then
+  fail=0
+  case "$NET_STATUS" in eth0\ [0-9]*) ;; *) echo "SMOKE: network failed: $NET_STATUS"; fail=1 ;; esac
+  grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null || { echo "SMOKE: no DNS server from DHCP"; fail=1; }
+  case "$GLIBC_STATUS" in FAILED*) echo "SMOKE: glibc runtime failed"; fail=1 ;; esac
+  ip route | grep -q '^default ' || { echo "SMOKE: no default route"; fail=1; }
+  [ "$fail" = 0 ] && echo "TENSOROS_SMOKE_PASS" || echo "TENSOROS_SMOKE_FAIL"
+  sync
+  poweroff -f
+fi
+
+# --- Interactive shell (placeholder for llama-server) ---------------------------
+# PID 1 must never exit, or the kernel panics. Respawn the shell if it exits.
+echo "Type 'poweroff -f' to shut down."
+while true; do
+  setsid cttyhack /bin/sh -l
+  echo "[init] shell exited, restarting"
+  sleep 1
+done

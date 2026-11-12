@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Phase 1, step 1: build a stripped Linux LTS kernel (bzImage) for TensorOS.
+#
+# Idempotent: re-running reuses the existing source tree and only rebuilds
+# what changed.
+#
+# Environment overrides:
+#   BUILD_DIR       build root (default ~/tensoros-build, must be on WSL ext4)
+#   KERNEL_BRANCH   stable branch to clone (default linux-6.6.y)
+#   KERNEL_REPO     git URL (default kernel.org stable tree)
+#   UPDATE=1        pull the latest commit on KERNEL_BRANCH before building
+#   JOBS            parallel make jobs (default nproc)
+
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+KERNEL_BRANCH="${KERNEL_BRANCH:-linux-6.6.y}"
+KERNEL_REPO="${KERNEL_REPO:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
+KSRC="$BUILD_DIR/linux"
+FRAGMENT="$REPO_DIR/configs/kernel.fragment"
+
+[[ -f "$FRAGMENT" ]] || die "Missing $FRAGMENT"
+
+# --- 1. Fetch source (shallow) ------------------------------------------------
+if [[ ! -d "$KSRC/.git" ]]; then
+  log "Cloning $KERNEL_BRANCH (shallow) into $KSRC"
+  git clone --depth 1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" "$KSRC"
+elif [[ "${UPDATE:-0}" == "1" ]]; then
+  log "Updating $KSRC to the latest $KERNEL_BRANCH"
+  git -C "$KSRC" fetch --depth 1 origin "$KERNEL_BRANCH"
+  git -C "$KSRC" reset --hard FETCH_HEAD
+else
+  log "Reusing existing source in $KSRC (set UPDATE=1 to pull)"
+fi
+
+cd "$KSRC"
+log "Kernel version: $(make -s kernelversion)"
+
+# --- 2. Configure ---------------------------------------------------------------
+log "Generating x86_64_defconfig"
+make -s x86_64_defconfig
+
+log "Applying $FRAGMENT"
+apply_fragment_line() {
+  local line="$1" sym val
+  if [[ "$line" =~ ^#\ (CONFIG_[A-Za-z0-9_]+)\ is\ not\ set$ ]]; then
+    ./scripts/config --disable "${BASH_REMATCH[1]}"
+  elif [[ "$line" =~ ^(CONFIG_[A-Za-z0-9_]+)=(.*)$ ]]; then
+    sym="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+    case "$val" in
+      y) ./scripts/config --enable "$sym" ;;
+      m) ./scripts/config --module "$sym" ;;
+      \"*\") ./scripts/config --set-str "$sym" "${val:1:${#val}-2}" ;;
+      *) ./scripts/config --set-val "$sym" "$val" ;;
+    esac
+  fi
+}
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%$'\r'}"
+  apply_fragment_line "$line"
+done < "$FRAGMENT"
+
+make -s olddefconfig
+
+# --- 3. Verify the fragment survived Kconfig dependency resolution --------------
+log "Verifying config"
+fail=0
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%$'\r'}"
+  if [[ "$line" =~ ^#\ (CONFIG_[A-Za-z0-9_]+)\ is\ not\ set$ ]]; then
+    sym="${BASH_REMATCH[1]}"
+    if grep -qE "^${sym}=[ym]$" .config; then
+      warn "$sym should be disabled but is $(grep -E "^${sym}=" .config)"; fail=1
+    fi
+  elif [[ "$line" =~ ^(CONFIG_[A-Za-z0-9_]+)=(.*)$ ]]; then
+    if ! grep -qxF "$line" .config; then
+      warn "Wanted '$line', got '$(grep -E "^${BASH_REMATCH[1]}=" .config || echo "${BASH_REMATCH[1]} unset")'"; fail=1
+    fi
+  fi
+done < "$FRAGMENT"
+[[ "$fail" == 0 ]] || die "Kernel config does not match $FRAGMENT (see warnings above)"
+
+cp .config "$BUILD_DIR/kernel.config"
+
+# --- 4. Build -------------------------------------------------------------------
+log "Building bzImage with $JOBS jobs"
+make -j"$JOBS" bzImage
+
+cp arch/x86/boot/bzImage "$BUILD_DIR/bzImage"
+log "Done: $BUILD_DIR/bzImage ($(du -h "$BUILD_DIR/bzImage" | cut -f1)), config saved to $BUILD_DIR/kernel.config"
