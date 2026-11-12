@@ -49,11 +49,35 @@ CONFIG_VIRTIO_NET=y
 # --- Stripped: sound ---
 # CONFIG_SOUND is not set
 
-# --- Stripped: DRM / framebuffers / logo (keep plain VGA text console) ---
+# --- Display: no DRM/GPU display drivers. UEFI laptops have no VGA text mode,
+# so the console uses the firmware's EFI framebuffer (efifb + fbcon). ---
 # CONFIG_DRM is not set
-# CONFIG_FB is not set
+CONFIG_FB=y
+CONFIG_FB_EFI=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
 # CONFIG_LOGO is not set
 # CONFIG_AGP is not set
+
+# --- Phase 2: boot from USB, read the exFAT data partition ---
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_STORAGE=y
+CONFIG_USB_UAS=y
+CONFIG_EXFAT_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_NLS_UTF8=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+
+# --- Phase 2: laptop Ethernet (Killer E2600 = Realtek, r8169) ---
+CONFIG_R8169=y
+CONFIG_REALTEK_PHY=y
+
+# --- Phase 2: NVIDIA open kernel modules ---
+# GSP firmware is loaded from /lib/firmware/nvidia/<version>/.
+CONFIG_FW_LOADER=y
+CONFIG_PCI_MSI=y
+CONFIG_MTRR=y
+CONFIG_X86_PAT=y
 
 # --- Stripped: wireless / bluetooth / NFC / ham radio ---
 # CONFIG_WLAN is not set
@@ -64,9 +88,12 @@ CONFIG_VIRTIO_NET=y
 # CONFIG_HAMRADIO is not set
 # CONFIG_RFKILL is not set
 
-# --- Stripped: USB HID / printers ---
+# --- USB: printers stripped. USB keyboards kept, so the fallback shell on
+# real hardware works with an external keyboard. ---
 # CONFIG_USB_PRINTER is not set
-# CONFIG_USB_HID is not set
+CONFIG_HID=y
+CONFIG_HID_GENERIC=y
+CONFIG_USB_HID=y
 
 # --- Stripped: legacy peripherals and input devices ---
 # CONFIG_PARPORT is not set

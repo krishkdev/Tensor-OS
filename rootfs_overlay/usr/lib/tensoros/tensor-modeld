@@ -1,0 +1,125 @@
+#!/bin/sh
+# tensor-modeld: read and validate tensoros.conf, resolve the model and API key.
+#
+# Never sources or evaluates the config file. Each line is parsed as KEY=VALUE,
+# KEY must be on a whitelist, and every value is validated.
+#
+# On success writes (all in /run/tensoros, RAM only):
+#   runtime.env   validated settings for tensor-inferenced (safe to source:
+#                 we wrote it and every value matches a strict character set)
+#   api_key       the API key, mode 0600
+#   config.ok     marker
+#   api_key_new   marker: key was generated this boot (show it once)
+# On failure writes /run/tensoros/error with a human-readable message, exits 1.
+
+# TENSOROS_* overrides exist only for tests/test_modeld.sh.
+DATA="${TENSOROS_DATA_DIR:-/data}"
+CONF="$DATA/tensoros.conf"
+STATE="$DATA/.tensoros"
+RUN="${TENSOROS_RUN_DIR:-/run/tensoros}"
+DEFAULT_CONF="${TENSOROS_DEFAULT_CONF:-/usr/share/tensoros/tensoros.conf.default}"
+
+mkdir -p "$RUN"
+rm -f "$RUN/runtime.env" "$RUN/config.ok" "$RUN/error" "$RUN/api_key" "$RUN/api_key_new"
+
+err() {
+  echo "$*" > "$RUN/error"
+  echo "tensor-modeld: ERROR: $*" >&2
+  exit 1
+}
+trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 6 ]; }
+in_range() { is_uint "$1" && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+
+# --- Data partition + config file ------------------------------------------------
+[ "${TENSOROS_TEST:-0}" = 1 ] || mountpoint -q "$DATA" || err "USB data partition (label TENSOROS_DATA) not found or not mounted."
+mkdir -p "$STATE" "$DATA/models"
+
+if [ ! -f "$CONF" ]; then
+  cp "$DEFAULT_CONF" "$CONF" && sync
+  err "No tensoros.conf found, so a template was created on the USB drive. Copy a .gguf model into the 'models' folder, set MODEL= in tensoros.conf, and reboot."
+fi
+
+# --- Parse -------------------------------------------------------------------
+CFG_MODEL=""; CFG_PORT=8080; CFG_CONTEXT=8192; CFG_GPU_LAYERS=all; CFG_ALLOW_LAN=true; CFG_API_KEY=""
+seen=" "
+lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+  lineno=$((lineno + 1))
+  line=$(trim "$(printf '%s' "$line" | tr -d '\r')")
+  case "$line" in ''|'#'*) continue ;; esac
+  case "$line" in *=*) ;; *) err "tensoros.conf line $lineno: expected SETTING=value, got '$line'" ;; esac
+  key=$(trim "${line%%=*}")
+  val=$(trim "${line#*=}")
+  case "$val" in \"*\") val=${val#\"}; val=${val%\"} ;; esac
+  case "$key" in
+    MODEL|PORT|CONTEXT|GPU_LAYERS|ALLOW_LAN|API_KEY) ;;
+    *) err "tensoros.conf line $lineno: unknown setting '$key'. Known: MODEL PORT CONTEXT GPU_LAYERS ALLOW_LAN API_KEY" ;;
+  esac
+  case "$seen" in *" $key "*) err "tensoros.conf line $lineno: $key is set more than once" ;; esac
+  seen="$seen$key "
+  # Safe: $key is whitelisted above, and \$val is assigned as data, never evaluated.
+  eval "CFG_$key=\$val"
+done < "$CONF"
+
+# --- Validate ------------------------------------------------------------------
+[ -n "$CFG_MODEL" ] || err "MODEL is not set in tensoros.conf. Copy a .gguf file into the 'models' folder on the USB drive and set MODEL=models/<file>.gguf"
+case "$CFG_MODEL" in *..*|*//*) err "MODEL must be a path inside the models folder (no '..'): $CFG_MODEL" ;; esac
+printf '%s' "$CFG_MODEL" | grep -qE '^models/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.gguf$' \
+  || err "MODEL must look like models/<name>.gguf using only letters, digits, . _ - (no spaces). Got: $CFG_MODEL"
+MODEL_PATH="$DATA/$CFG_MODEL"
+[ -f "$MODEL_PATH" ] || err "Model file not found on the USB drive: $CFG_MODEL"
+[ -s "$MODEL_PATH" ] || err "Model file is empty: $CFG_MODEL"
+[ "$(head -c 4 "$MODEL_PATH")" = "GGUF" ] || err "Not a GGUF model file (bad header): $CFG_MODEL"
+
+in_range "$CFG_PORT" 1 65535      || err "PORT must be a number from 1 to 65535. Got: $CFG_PORT"
+in_range "$CFG_CONTEXT" 256 262144 || err "CONTEXT must be a number from 256 to 262144. Got: $CFG_CONTEXT"
+
+case "$CFG_GPU_LAYERS" in
+  all) GPU_LAYERS=999 ;;
+  *) in_range "$CFG_GPU_LAYERS" 0 999 || err "GPU_LAYERS must be 'all' or a number from 0 to 999. Got: $CFG_GPU_LAYERS"
+     GPU_LAYERS=$CFG_GPU_LAYERS ;;
+esac
+
+case "$CFG_ALLOW_LAN" in
+  true)  HOST=0.0.0.0 ;;
+  false) HOST=127.0.0.1 ;;
+  *) err "ALLOW_LAN must be true or false. Got: $CFG_ALLOW_LAN" ;;
+esac
+
+valid_key() { printf '%s' "$1" | grep -qE '^[A-Za-z0-9._~-]{16,256}$'; }
+
+# --- API key -------------------------------------------------------------------
+if [ -n "$CFG_API_KEY" ]; then
+  valid_key "$CFG_API_KEY" || err "API_KEY must be 16-256 characters of letters, digits, . _ ~ -"
+  API_KEY=$CFG_API_KEY
+  KEY_SOURCE="tensoros.conf"
+elif [ -f "$STATE/api_key" ] && valid_key "$(tr -d '\r\n' < "$STATE/api_key")"; then
+  API_KEY=$(tr -d '\r\n' < "$STATE/api_key")
+  KEY_SOURCE=".tensoros/api_key"
+else
+  # 32 random bytes -> 64 hex characters.
+  API_KEY=$(head -c 32 /dev/urandom | hexdump -v -e '/1 "%02x"')
+  valid_key "$API_KEY" || err "Could not generate an API key"
+  printf '%s\n' "$API_KEY" > "$STATE/api_key.tmp" && mv "$STATE/api_key.tmp" "$STATE/api_key" && sync \
+    || err "Could not save the API key to the USB drive (is it write-protected?)"
+  KEY_SOURCE=".tensoros/api_key (generated)"
+  touch "$RUN/api_key_new"
+fi
+umask 077
+printf '%s' "$API_KEY" > "$RUN/api_key"
+umask 022
+
+# --- Hand off ------------------------------------------------------------------
+cat > "$RUN/runtime.env" <<EOF
+MODEL_PATH='$MODEL_PATH'
+MODEL_NAME='$(basename "$CFG_MODEL" .gguf)'
+HOST='$HOST'
+PORT='$CFG_PORT'
+CONTEXT='$CFG_CONTEXT'
+GPU_LAYERS='$GPU_LAYERS'
+ALLOW_LAN='$CFG_ALLOW_LAN'
+KEY_SOURCE='$KEY_SOURCE'
+EOF
+touch "$RUN/config.ok"
+echo "tensor-modeld: OK: $CFG_MODEL, port $CFG_PORT, context $CFG_CONTEXT, gpu layers $CFG_GPU_LAYERS, LAN $CFG_ALLOW_LAN, key from $KEY_SOURCE"

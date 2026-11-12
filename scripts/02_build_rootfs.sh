@@ -125,23 +125,61 @@ for extra in libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2; do
   copy_lib "$LIBDIR/$extra"
 done
 
+# --- Optional component stages (Phase 2) --------------------------------------------
+# Each stage dir mirrors the rootfs layout and is merged as-is:
+#   nvidia-stage  from scripts/04_build_nvidia.sh (driver, firmware, libcuda)
+#   llama-stage   from scripts/05_build_llama.sh  (llama-server + CUDA runtime libs)
+# Set STAGES="" for a Phase-1-style image without them.
+STAGES="${STAGES-nvidia-stage llama-stage}"
+for s in $STAGES; do
+  if [[ -d "$BUILD_DIR/$s" ]]; then
+    log "Merging $s ($(du -sh "$BUILD_DIR/$s" | cut -f1))"
+    cp -a "$BUILD_DIR/$s/." "$ROOTFS/"
+  else
+    warn "$s not built yet; image will not include it"
+  fi
+done
+
 log "Applying overlay from $OVERLAY"
 cp -a "$OVERLAY/." "$ROOTFS/"
 find "$ROOTFS" -name '.gitkeep' -delete
-chmod 0755 "$ROOTFS/init" "$ROOTFS/usr/share/udhcpc/default.script"
-# The repo may have been edited on Windows; strip any CRLFs from text files.
-sed -i 's/\r$//' "$ROOTFS/init" "$ROOTFS/usr/share/udhcpc/default.script" "$ROOTFS"/etc/*
+# The repo may have been edited on Windows: strip CRLFs from every overlay file
+# (all of them are text) and set execute bits explicitly (NTFS doesn't keep them).
+(cd "$OVERLAY" && find . -type f ! -name '.gitkeep') | while read -r f; do
+  sed -i 's/\r$//' "$ROOTFS/$f"
+done
+chmod 0755 "$ROOTFS/init" "$ROOTFS/usr/share/udhcpc/default.script" "$ROOTFS"/usr/lib/tensoros/*
+find "$ROOTFS/etc/sv" -type f \( -name run -o -name finish \) -exec chmod 0755 {} +
 touch "$ROOTFS/etc/resolv.conf"
+
+# Dynamic loader cache, so libraries are found wherever the stages put them.
+printf '/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n' > "$ROOTFS/etc/ld.so.conf"
+/sbin/ldconfig -r "$ROOTFS"
+
+# Every dynamically linked program/library in the rootfs must find its libraries.
+log "Checking shared-library dependencies"
+declare -A have=()
+while read -r p; do have[$(basename "$p")]=1; done < <(find "$ROOTFS" \( -type f -o -type l \) -name '*.so*')
+unresolved=0
+while read -r f; do
+  file -b "$f" | grep -q 'dynamically linked' || continue
+  while read -r dep; do
+    [[ -n "${have[$dep]:-}" ]] || { warn "${f#$ROOTFS} needs $dep, which is not in the rootfs"; unresolved=1; }
+  done < <(readelf -d "$f" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
+done < <(find "$ROOTFS" -type f \( -perm -u+x -o -name '*.so*' \) ! -name '*.ko')
+[[ "$unresolved" == 0 ]] || die "Unresolved shared libraries (see warnings above)"
 
 # --- 6. Package -----------------------------------------------------------------
 log "Packaging $OUT"
+# With NVIDIA/CUDA the rootfs is hundreds of MB: use parallel gzip if available.
+if command -v pigz >/dev/null; then GZIP_CMD="pigz -6"; else GZIP_CMD="gzip -6"; fi
 # Archive 1: device nodes (needs no root thanks to gen_init_cpio).
 # Archive 2: the rootfs tree, owned by root.
 # The kernel unpacks concatenated cpio archives in order.
 {
   "$GEN_INIT_CPIO" <(printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nnod /dev/null 0666 0 0 c 1 3\n')
   (cd "$ROOTFS" && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc --owner=+0:+0)
-} | gzip -9 > "$OUT.part"
+} | $GZIP_CMD > "$OUT.part"
 mv "$OUT.part" "$OUT"
 
 log "Done: $OUT ($(du -h "$OUT" | cut -f1)), rootfs $(du -sh "$ROOTFS" | cut -f1) uncompressed"

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Service log in RAM, rotated by size (see config). Not on the USB drive, to
+# avoid wearing it out; important events go to /data/.tensoros/events.log.
+mkdir -p /run/tensoros/log/inferenced
+cp /etc/sv/tensor-inferenced/log/config /run/tensoros/log/inferenced/config
+exec svlogd -tt /run/tensoros/log/inferenced

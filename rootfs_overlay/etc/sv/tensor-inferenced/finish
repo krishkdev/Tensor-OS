@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs after llama-server exits, before runit restarts it.
+# $1 = exit code (-1 if killed by a signal), $2 = signal number.
+echo "tensor-inferenced: exited (code $1, signal $2); restarting in 5s"
+[ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') llama-server exited (code $1, signal $2), restarting" \
+  >> /data/.tensoros/events.log 2>/dev/null
+echo restarting > /run/tensoros/inferenced.state
+sleep 5

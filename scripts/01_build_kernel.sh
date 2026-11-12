@@ -82,8 +82,13 @@ done < "$FRAGMENT"
 cp .config "$BUILD_DIR/kernel.config"
 
 # --- 4. Build -------------------------------------------------------------------
-log "Building bzImage with $JOBS jobs"
-make -j"$JOBS" bzImage
+# 'modules' also produces Module.symvers, which out-of-tree modules (NVIDIA)
+# need to build against this kernel.
+log "Building bzImage and modules with $JOBS jobs"
+make -j"$JOBS" bzImage modules
+[[ -f Module.symvers ]] || die "Module.symvers missing after build"
 
 cp arch/x86/boot/bzImage "$BUILD_DIR/bzImage"
+make -s modules_install INSTALL_MOD_PATH="$BUILD_DIR/kmods" INSTALL_MOD_STRIP=1 >/dev/null
+echo "$(make -s kernelrelease)" > "$BUILD_DIR/kernel.release"
 log "Done: $BUILD_DIR/bzImage ($(du -h "$BUILD_DIR/bzImage" | cut -f1)), config saved to $BUILD_DIR/kernel.config"

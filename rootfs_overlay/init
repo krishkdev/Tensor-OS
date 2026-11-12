@@ -1,9 +1,16 @@
 #!/bin/sh
 # TensorOS PID 1.
 #
-# Kernel command-line options read here:
-#   tensoros.smoke=1   run a self-test, print TENSOROS_SMOKE_PASS/FAIL, power off
-#   tensoros.nonet=1   skip DHCP
+# Boot flow:
+#   mounts -> NVIDIA driver (if an NVIDIA GPU is present) -> network
+#   -> USB data partition (label TENSOROS_DATA) -> tensor-modeld (config)
+#   -> runit supervisor (tensor-inferenced = llama-server) -> debug shell
+#
+# Kernel command-line options:
+#   tensoros.smoke=1    base self-test (network, glibc), then power off
+#   tensoros.smoke=api  full self-test: also data partition, config, API auth
+#   tensoros.nonet=1    skip DHCP
+#   tensoros.nogpu=1    don't load the NVIDIA driver
 
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export HOME=/root TERM=linux
@@ -11,6 +18,7 @@ export HOME=/root TERM=linux
 # First thing: record how long the kernel took to hand over to us.
 mount -t proc proc /proc
 T_INIT=$(cut -d' ' -f1 /proc/uptime)
+now() { cut -d' ' -f1 /proc/uptime; }
 
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null   # may already be mounted
@@ -18,58 +26,215 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -t tmpfs -o mode=0755 tmpfs /run
+mkdir -p /run/tensoros /data
 
 CMDLINE=$(cat /proc/cmdline)
 has_opt() { case " $CMDLINE " in *" $1 "*) return 0 ;; esac; return 1; }
 
 hostname -F /etc/hostname
 echo 0 > /proc/sys/kernel/printk_ratelimit 2>/dev/null
+# Keep kernel chatter off the console once we're up (still in dmesg).
+echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null
+
+# --- NVIDIA driver -----------------------------------------------------------------
+has_nvidia_gpu() {
+  for d in /sys/bus/pci/devices/*; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = "0x10de" ] || continue
+    case "$(cat "$d/class" 2>/dev/null)" in 0x03*) return 0 ;; esac   # display/3D controller
+  done
+  return 1
+}
+
+load_nvidia() {
+  local mods=/lib/modules/$(uname -r)/extra
+  [ -f "$mods/nvidia.ko" ] || { GPU_STATUS="driver not included in this build"; return 1; }
+  insmod "$mods/nvidia.ko" 2>/tmp/nvidia.log || { GPU_STATUS="nvidia.ko failed to load (see dmesg)"; return 1; }
+  insmod "$mods/nvidia-uvm.ko" 2>>/tmp/nvidia.log || { GPU_STATUS="nvidia-uvm.ko failed to load (see dmesg)"; return 1; }
+
+  # No udev: create the device nodes the CUDA driver expects.
+  mknod -m 666 /dev/nvidiactl c 195 255
+  local i=0
+  for g in /proc/driver/nvidia/gpus/*; do
+    [ -e "$g" ] || continue
+    mknod -m 666 "/dev/nvidia$i" c 195 "$i"
+    i=$((i + 1))
+  done
+  local uvm
+  uvm=$(awk '$2 == "nvidia-uvm" {print $1}' /proc/devices)
+  if [ -n "$uvm" ]; then
+    mknod -m 666 /dev/nvidia-uvm c "$uvm" 0
+    mknod -m 666 /dev/nvidia-uvm-tools c "$uvm" 1
+  fi
+  [ "$i" -gt 0 ] || { GPU_STATUS="driver loaded but no GPU initialized (see dmesg)"; return 1; }
+
+  local info
+  info=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -1)
+  GPU_STATUS="${info:-$i GPU(s), nvidia-smi failed}"
+  return 0
+}
+
+GPU_STATUS="no NVIDIA GPU found"
+if has_opt tensoros.nogpu=1; then
+  GPU_STATUS="disabled (tensoros.nogpu=1)"
+elif has_nvidia_gpu; then
+  load_nvidia
+fi
+T_GPU=$(now)
 
 # --- Network -----------------------------------------------------------------
 ip link set lo up
 NET_STATUS="skipped"
 if ! has_opt tensoros.nonet=1; then
+  # Wired NICs can take a moment to appear and to get link.
+  n=0; while [ ! -e /sys/class/net/eth0 ] && [ "$n" -lt 20 ]; do sleep 0.25; n=$((n + 1)); done
   if [ -e /sys/class/net/eth0 ]; then
     ip link set eth0 up
-    if udhcpc -i eth0 -n -q -t 5 -T 2 -s /usr/share/udhcpc/default.script >/tmp/udhcpc.log 2>&1; then
+    if udhcpc -i eth0 -n -q -t 8 -T 2 -s /usr/share/udhcpc/default.script >/tmp/udhcpc.log 2>&1; then
       NET_STATUS="eth0 $(ip -4 -o addr show eth0 | awk '{print $4}')"
     else
-      NET_STATUS="eth0 DHCP FAILED (see /tmp/udhcpc.log)"
+      NET_STATUS="eth0 DHCP FAILED (cable plugged in? see /tmp/udhcpc.log)"
     fi
   else
     NET_STATUS="no eth0 found"
   fi
 fi
-T_NET=$(cut -d' ' -f1 /proc/uptime)
+T_NET=$(now)
+LAN_IP=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
 
-# --- glibc runtime check (Phase 2 needs dynamic glibc binaries to run) -------
+# --- USB data partition --------------------------------------------------------
+DATA_STATUS="not found (no partition labelled TENSOROS_DATA)"
+n=0
+while [ "$n" -lt 40 ]; do   # USB storage can take a few seconds to enumerate
+  DATA_DEV=$(findfs LABEL=TENSOROS_DATA 2>/dev/null) && break
+  sleep 0.25; n=$((n + 1))
+done
+if [ -n "$DATA_DEV" ]; then
+  # exFAT is the standard (editable from Windows/macOS); ext4 also works
+  # (Linux users, and the QEMU test image).
+  DATA_FS=""
+  for fs in exfat ext4; do
+    if mount -t "$fs" -o rw,noatime "$DATA_DEV" /data 2>>/tmp/data-mount.log; then DATA_FS=$fs; break; fi
+  done
+  if [ -n "$DATA_FS" ]; then
+    DATA_STATUS="$DATA_DEV ($DATA_FS) on /data, $(df -h /data | awk 'NR==2{print $4}') free"
+  else
+    DATA_STATUS="$DATA_DEV found but mount failed (format it as exFAT; see /tmp/data-mount.log)"
+  fi
+fi
+T_DATA=$(now)
+
+# --- glibc runtime check -----------------------------------------------------
 if GLIBC_STATUS=$(/usr/bin/tensoros-glibc-test 2>&1); then :; else
   GLIBC_STATUS="FAILED: $GLIBC_STATUS"
+fi
+
+# --- Config ------------------------------------------------------------------
+if /usr/lib/tensoros/tensor-modeld >/tmp/modeld.log 2>&1; then
+  . /run/tensoros/runtime.env
+  CONFIG_STATUS="OK: $MODEL_NAME (port $PORT, context $CONTEXT, LAN $ALLOW_LAN)"
+else
+  CONFIG_STATUS="ERROR: $(cat /run/tensoros/error 2>/dev/null)"
 fi
 
 # --- Banner ------------------------------------------------------------------
 cat /etc/tensoros-banner
 echo "  $(cat /etc/tensoros-release) | kernel $(uname -r)"
 echo "  kernel -> /init : ${T_INIT}s"
-echo "  network ready   : ${T_NET}s  ($NET_STATUS)"
+echo "  GPU             : ${T_GPU}s  ($GPU_STATUS)"
+echo "  network         : ${T_NET}s  ($NET_STATUS)"
+echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
 echo "  glibc runtime   : $GLIBC_STATUS"
+echo "  config          : $CONFIG_STATUS"
 echo
 
+# --- Services ------------------------------------------------------------------
+# Copy service definitions to /run so runit's supervise/ state is writable
+# even when the root filesystem becomes read-only later.
+mkdir -p /run/service
+cp -a /etc/sv/tensor-inferenced /run/service/
+runsvdir -P /run/service >/dev/null 2>&1 &
+
+# Report when the API answers. /health needs no key; 200 = model loaded.
+wait_for_api() {
+  [ -f /run/tensoros/config.ok ] || return 1
+  local t=0 limit=${1:-600}
+  while [ "$t" -lt "$limit" ]; do
+    if wget -q -T 2 -O /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; then
+      echo ready > /run/tensoros/inferenced.state
+      return 0
+    fi
+    [ -f /run/tensoros/inferenced.error ] && return 1
+    sleep 1; t=$((t + 1))
+  done
+  return 1
+}
+
+announce() {
+  if wait_for_api 600; then
+    echo
+    echo "  ================================================================"
+    echo "  TensorOS API ready at $(now)s"
+    if [ "$ALLOW_LAN" = true ] && [ -n "$LAN_IP" ]; then
+      echo "  URL     : http://$LAN_IP:$PORT/v1   (OpenAI-compatible)"
+    else
+      echo "  URL     : http://127.0.0.1:$PORT/v1 (this machine only)"
+    fi
+    echo "  Model   : $MODEL_NAME"
+    if [ -f /run/tensoros/api_key_new ]; then
+      echo "  API key : $(cat /run/tensoros/api_key)"
+      echo "            (shown only on this first boot; saved in .tensoros/api_key on the USB)"
+    else
+      echo "  API key : from $KEY_SOURCE"
+    fi
+    echo "  Plain HTTP: use only on a network you trust."
+    echo "  ================================================================"
+  elif [ -f /run/tensoros/config.ok ]; then
+    echo
+    echo "  [TensorOS] API did not start: $(cat /run/tensoros/inferenced.error 2>/dev/null || echo 'timed out, see /run/tensoros/log/inferenced/current')"
+  fi
+}
+
 # --- Smoke test mode -----------------------------------------------------------
-if has_opt tensoros.smoke=1; then
-  fail=0
-  case "$NET_STATUS" in eth0\ [0-9]*) ;; *) echo "SMOKE: network failed: $NET_STATUS"; fail=1 ;; esac
-  grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null || { echo "SMOKE: no DNS server from DHCP"; fail=1; }
-  case "$GLIBC_STATUS" in FAILED*) echo "SMOKE: glibc runtime failed"; fail=1 ;; esac
-  ip route | grep -q '^default ' || { echo "SMOKE: no default route"; fail=1; }
-  [ "$fail" = 0 ] && echo "TENSOROS_SMOKE_PASS" || echo "TENSOROS_SMOKE_FAIL"
+smoke_fail=0
+smoke() { echo "SMOKE: $*"; smoke_fail=1; }
+if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
+  case "$NET_STATUS" in eth0\ [0-9]*) ;; *) smoke "network failed: $NET_STATUS" ;; esac
+  grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null || smoke "no DNS server from DHCP"
+  ip route | grep -q '^default ' || smoke "no default route"
+  case "$GLIBC_STATUS" in FAILED*) smoke "glibc runtime failed" ;; esac
+
+  if has_opt tensoros.smoke=api; then
+    mountpoint -q /data || smoke "data partition not mounted: $DATA_STATUS"
+    [ -f /run/tensoros/config.ok ] || smoke "config invalid: $CONFIG_STATUS"
+    if wait_for_api 300; then
+      KEY=$(cat /run/tensoros/api_key)
+      wget -q -T 5 -O /dev/null "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
+        && smoke "API accepted a request WITHOUT the API key"
+      wget -q -T 5 -O /dev/null --header "Authorization: Bearer wrong-key-0000000000" "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
+        && smoke "API accepted a WRONG API key"
+      wget -q -T 5 -O /tmp/models.json --header "Authorization: Bearer $KEY" "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
+        || smoke "API rejected the correct API key"
+      wget -q -T 300 -O /tmp/chat.json --header "Authorization: Bearer $KEY" --header "Content-Type: application/json" \
+        --post-data '{"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16}' \
+        "http://127.0.0.1:$PORT/v1/chat/completions" 2>/dev/null \
+        && grep -q '"choices"' /tmp/chat.json || smoke "chat completion failed"
+      [ -s /tmp/chat.json ] && echo "SMOKE: chat reply: $(head -c 300 /tmp/chat.json)"
+    else
+      smoke "API not ready: $(cat /run/tensoros/inferenced.error 2>/dev/null || echo timeout)"
+    fi
+    echo "SMOKE: RAM after boot: $(free -m | awk '/Mem:/{print $3" MB used, "$7" MB available"}')"
+  fi
+  [ "$smoke_fail" = 0 ] && echo "TENSOROS_SMOKE_PASS" || echo "TENSOROS_SMOKE_FAIL"
   sync
   poweroff -f
 fi
 
-# --- Interactive shell (placeholder for llama-server) ---------------------------
+announce &
+
+# --- Debug shell -------------------------------------------------------------------
 # PID 1 must never exit, or the kernel panics. Respawn the shell if it exits.
-echo "Type 'poweroff -f' to shut down."
+echo "Debug shell. Useful: 'sv status /run/service/*', 'cat /run/tensoros/log/inferenced/current',"
+echo "'nvidia-smi', 'poweroff -f'."
 while true; do
   setsid cttyhack /bin/sh -l
   echo "[init] shell exited, restarting"

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Unit tests for tensor-modeld (config parsing, validation, API key handling).
+# Runs it under the same static BusyBox that TensorOS uses, so shell and tool
+# behaviour match the real system. Needs scripts/02_build_rootfs.sh to have run.
+#
+#   bash tests/test_modeld.sh
+
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$HOME/tensoros-build}"
+ROOTFS="$BUILD_DIR/rootfs"
+BB="$ROOTFS/bin/busybox"
+[[ -x "$BB" ]] || { echo "Build the rootfs first (scripts/02_build_rootfs.sh)"; exit 1; }
+
+MODELD="$REPO/rootfs_overlay/usr/lib/tensoros/tensor-modeld"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+pass=0; fail=0
+
+# run_modeld <conf-content|@none>  -> sets RC, OUT; data dir has a valid model
+run_modeld() {
+  rm -rf "$T/data" "$T/run"; mkdir -p "$T/data/models" "$T/run"
+  printf 'GGUF\x03\x00\x00\x00fake-model' > "$T/data/models/good.gguf"
+  printf 'NOPEnotgguf' > "$T/data/models/bad.gguf"
+  : > "$T/data/models/empty.gguf"
+  [[ "$1" != "@none" ]] && printf '%b' "$1" > "$T/data/tensoros.conf"
+  OUT=$(env -i PATH="$ROOTFS/bin:$ROOTFS/sbin:$ROOTFS/usr/bin:$ROOTFS/usr/sbin" \
+        TENSOROS_TEST=1 TENSOROS_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" \
+        TENSOROS_DEFAULT_CONF="$REPO/rootfs_overlay/usr/share/tensoros/tensoros.conf.default" \
+        "$BB" sh "$MODELD" 2>&1)
+  RC=$?
+}
+ok()   { echo "  PASS  $1"; pass=$((pass + 1)); }
+bad()  { echo "  FAIL  $1"; echo "        rc=$RC out: $OUT"; fail=$((fail + 1)); }
+expect_ok()   { run_modeld "$2"; [[ $RC == 0 && -f "$T/run/config.ok" ]] && ok "$1" || bad "$1"; }
+expect_err()  { run_modeld "$2"; [[ $RC != 0 && ! -f "$T/run/config.ok" ]] && grep -q -- "$3" "$T/run/error" && ok "$1" || bad "$1 (want error matching '$3')"; }
+
+echo "tensor-modeld tests"
+
+# --- Valid configs ---
+expect_ok "minimal config" 'MODEL=models/good.gguf\n'
+grep -q "^HOST='0.0.0.0'$" "$T/run/runtime.env" && grep -q "^GPU_LAYERS='999'$" "$T/run/runtime.env" \
+  && ok "defaults: LAN on, all GPU layers" || bad "defaults"
+expect_ok "Windows CRLF line endings" 'MODEL=models/good.gguf\r\nPORT=9000\r\n'
+grep -q "^PORT='9000'$" "$T/run/runtime.env" && ok "CRLF value parsed cleanly" || bad "CRLF value"
+expect_ok "comments, blanks, spaces, quotes" '# hi\n\n  MODEL = "models/good.gguf"  \nALLOW_LAN=false\n'
+grep -q "^HOST='127.0.0.1'$" "$T/run/runtime.env" && ok "ALLOW_LAN=false binds localhost" || bad "ALLOW_LAN=false"
+expect_ok "no trailing newline" 'MODEL=models/good.gguf'
+expect_ok "GPU_LAYERS number" 'MODEL=models/good.gguf\nGPU_LAYERS=20\n'
+
+# --- API key ---
+run_modeld 'MODEL=models/good.gguf\n'
+k1=$(cat "$T/run/api_key" 2>/dev/null)
+[[ "$k1" =~ ^[0-9a-f]{64}$ && -f "$T/run/api_key_new" && -f "$T/data/.tensoros/api_key" ]] \
+  && ok "generates 64-hex key, saves it, marks it new" || bad "key generation"
+# Second boot with same data dir: key must persist and not be "new".
+OUT=$(env -i PATH="$ROOTFS/bin:$ROOTFS/sbin:$ROOTFS/usr/bin:$ROOTFS/usr/sbin" TENSOROS_TEST=1 \
+      TENSOROS_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" "$BB" sh "$MODELD" 2>&1); RC=$?
+k2=$(cat "$T/run/api_key" 2>/dev/null)
+[[ $RC == 0 && "$k1" == "$k2" && ! -f "$T/run/api_key_new" ]] && ok "key persists across reboots" || bad "key persistence"
+[[ "$(stat -c %a "$T/run/api_key")" == 600 ]] && ok "runtime key file is mode 600" || bad "key file mode"
+expect_ok "user-set API_KEY" 'MODEL=models/good.gguf\nAPI_KEY=my-own-key_1234567890\n'
+[[ "$(cat "$T/run/api_key")" == "my-own-key_1234567890" ]] && ok "user key used as-is" || bad "user key"
+expect_err "API_KEY too short" 'MODEL=models/good.gguf\nAPI_KEY=short\n' 'API_KEY must be'
+expect_err "API_KEY with bad chars" 'MODEL=models/good.gguf\nAPI_KEY=abc def ghi jkl mno pqr\n' 'API_KEY must be'
+
+# --- Missing / invalid ---
+expect_err "no config file -> template created" '@none' 'template was created'
+[[ -f "$T/data/tensoros.conf" ]] && ok "template written to data partition" || bad "template file"
+expect_err "MODEL empty" 'MODEL=\n' 'MODEL is not set'
+expect_err "model file missing" 'MODEL=models/nope.gguf\n' 'not found'
+expect_err "not a GGUF file" 'MODEL=models/bad.gguf\n' 'Not a GGUF'
+expect_err "empty model file" 'MODEL=models/empty.gguf\n' 'empty'
+expect_err "path traversal" 'MODEL=models/../../etc/passwd.gguf\n' "no '..'"
+expect_err "absolute path" 'MODEL=/etc/x.gguf\n' 'must look like'
+expect_err "space in filename" 'MODEL=models/my model.gguf\n' 'must look like'
+expect_err "unknown setting" 'MODEL=models/good.gguf\nFOO=1\n' 'unknown setting'
+expect_err "duplicate setting" 'MODEL=models/good.gguf\nPORT=1\nPORT=2\n' 'more than once'
+expect_err "line without =" 'MODEL=models/good.gguf\njunk\n' 'expected SETTING=value'
+expect_err "PORT not numeric" 'MODEL=models/good.gguf\nPORT=80a\n' 'PORT must be'
+expect_err "PORT out of range" 'MODEL=models/good.gguf\nPORT=70000\n' 'PORT must be'
+expect_err "PORT zero" 'MODEL=models/good.gguf\nPORT=0\n' 'PORT must be'
+expect_err "CONTEXT too small" 'MODEL=models/good.gguf\nCONTEXT=10\n' 'CONTEXT must be'
+expect_err "GPU_LAYERS invalid" 'MODEL=models/good.gguf\nGPU_LAYERS=most\n' 'GPU_LAYERS must be'
+expect_err "ALLOW_LAN invalid" 'MODEL=models/good.gguf\nALLOW_LAN=yes\n' 'ALLOW_LAN must be'
+
+# --- Injection attempts must not execute anything ---
+rm -f /tmp/tensoros-pwned
+expect_err "command substitution in value" 'MODEL=models/good.gguf\nPORT=$(touch /tmp/tensoros-pwned)\n' 'PORT must be'
+expect_err "backticks in value" 'MODEL=models/good.gguf\nCONTEXT=`touch /tmp/tensoros-pwned`\n' 'CONTEXT must be'
+expect_err "semicolon in key" 'MODEL=models/good.gguf\nPORT;touch /tmp/tensoros-pwned=1\n' 'unknown setting'
+run_modeld 'MODEL=models/good.gguf\nAPI_KEY=$(touch${IFS}/tmp/tensoros-pwned)\n'
+[[ ! -e /tmp/tensoros-pwned ]] && ok "no injected command ever ran" || { bad "INJECTION EXECUTED"; rm -f /tmp/tensoros-pwned; }
+
+echo
+echo "$pass passed, $fail failed"
+[[ $fail == 0 ]]

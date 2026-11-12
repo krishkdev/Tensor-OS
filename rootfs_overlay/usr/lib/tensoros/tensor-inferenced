@@ -1,0 +1,48 @@
+#!/bin/sh
+# tensor-inferenced: start llama-server with the settings tensor-modeld validated.
+# Run (and restarted on crash) by runit: /etc/sv/tensor-inferenced/run.
+
+RUN=/run/tensoros
+EVENTS=/data/.tensoros/events.log
+LLAMA_SERVER=/usr/bin/llama-server
+
+event() {
+  echo "tensor-inferenced: $*"
+  [ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$EVENTS" 2>/dev/null
+}
+fail() { event "ERROR: $*"; echo "$*" > "$RUN/inferenced.error"; exit 1; }
+
+rm -f "$RUN/inferenced.error"
+
+if [ ! -f "$RUN/config.ok" ]; then
+  # Config errors don't fix themselves: wait long before runit retries.
+  echo "tensor-inferenced: not starting: $(cat "$RUN/error" 2>/dev/null || echo 'configuration not validated')"
+  sleep 300
+  exit 1
+fi
+
+# runtime.env is written by tensor-modeld from validated values only.
+. "$RUN/runtime.env"
+
+[ -x "$LLAMA_SERVER" ] || fail "llama-server is not included in this TensorOS build"
+
+if [ -e /dev/nvidiactl ]; then
+  DEVICE="NVIDIA GPU"
+elif [ "$GPU_LAYERS" != 0 ]; then
+  fail "No NVIDIA GPU is available (driver not loaded). Set GPU_LAYERS=0 in tensoros.conf to run on the CPU."
+else
+  DEVICE="CPU"
+fi
+
+event "starting $MODEL_NAME on $DEVICE (port $PORT, context $CONTEXT, gpu layers $GPU_LAYERS, LAN $ALLOW_LAN)"
+echo starting > "$RUN/inferenced.state"
+
+# --api-key-file keeps the key out of the process list (ps).
+exec "$LLAMA_SERVER" \
+  --model "$MODEL_PATH" \
+  --alias "$MODEL_NAME" \
+  --host "$HOST" \
+  --port "$PORT" \
+  --ctx-size "$CONTEXT" \
+  --n-gpu-layers "$GPU_LAYERS" \
+  --api-key-file "$RUN/api_key"
