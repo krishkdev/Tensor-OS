@@ -58,7 +58,7 @@ Keep `/init` minimal. Separate responsibilities into small scripts (shell script
 | Partition | Filesystem | Contents |
 |---|---|---|
 | 1. EFI boot | FAT32 | GRUB (UEFI + BIOS), kernel, initramfs (the OS). Replaceable for OS updates. |
-| 2. `TENSOROS_DATA` | **exFAT** | `models/*.gguf`, `tensoros.conf` (user-editable in Notepad), `.tensoros/` (generated state: API key, logs). |
+| 2. `TENSOR_DATA` | **exFAT** | `models/*.gguf`, `tensoros.conf` (user-editable in Notepad), `.tensoros/` (generated state: API key, logs). |
 
 exFAT is used because Windows, macOS and Linux can all read and write it and it holds files over 4 GB (an 8B model is ~5 GB). FAT32 can't; ext4 isn't writable from Windows. `/init` finds the data partition **by label**, not by device name.
 
@@ -115,7 +115,7 @@ On the development laptop (RTX 5050, Ethernet, booted from USB):
 1. Kernel: EFI framebuffer console, USB storage, exFAT, `r8169`; ISO/USB boots via UEFI (`grub-efi-amd64-bin`).
 2. NVIDIA open kernel modules + matching `libcuda.so` + CUDA runtime libraries.
 3. `llama-server` built with CUDA for `sm_120` in WSL; tested on the GPU through WSL first.
-4. USB image with EFI boot + exFAT `TENSOROS_DATA` partitions.
+4. USB image with EFI boot + exFAT `TENSOR_DATA` partitions.
 5. `tensoros.conf` parsing/validation, API key generation, `tensor-modeld` / `tensor-inferenced`, runit supervision.
 6. First model: **Qwen3 1.7B GGUF** (Q4_K_M) to validate the full flow; then **Qwen3 8B** for realistic testing.
 

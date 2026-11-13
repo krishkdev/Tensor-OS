@@ -1,6 +1,6 @@
 # TensorOS configuration
 #
-# This file lives on the TENSOROS_DATA partition of the USB drive. You can edit
+# This file lives on the TENSOR_DATA partition of the USB drive. You can edit
 # it from Windows (Notepad is fine). Changes apply on the next boot.
 # Lines starting with # are comments. Format: SETTING=value (no spaces in values).
 

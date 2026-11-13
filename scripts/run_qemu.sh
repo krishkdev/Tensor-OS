@@ -58,7 +58,7 @@ case "$MODE" in
            -device qemu-xhci,id=xhci
            -drive "if=none,id=usbstick,format=raw,file=$USBIMG"
            -device usb-storage,bus=xhci.0,drive=usbstick,removable=on)
-    HOTKEY=v
+    HOTKEY=z
     MEM_DEFAULT=6G; CPUS_DEFAULT=4; TIMEOUT_DEFAULT=900 ;;
   direct)
     [[ -f "$KERNEL" ]] || die "Missing $KERNEL; run scripts/01_build_kernel.sh"

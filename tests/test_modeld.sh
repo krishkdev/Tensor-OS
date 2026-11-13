@@ -25,7 +25,7 @@ run_modeld() {
   : > "$T/data/models/empty.gguf"
   [[ "$1" != "@none" ]] && printf '%b' "$1" > "$T/data/tensoros.conf"
   OUT=$(env -i PATH="$ROOTFS/bin:$ROOTFS/sbin:$ROOTFS/usr/bin:$ROOTFS/usr/sbin" \
-        TENSOROS_TEST=1 TENSOROS_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" \
+        TENSOROS_TEST=1 TENSOR_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" \
         TENSOROS_DEFAULT_CONF="$REPO/rootfs_overlay/usr/share/tensoros/tensoros.conf.default" \
         "$BB" sh "$MODELD" 2>&1)
   RC=$?
@@ -55,7 +55,7 @@ k1=$(cat "$T/run/api_key" 2>/dev/null)
   && ok "generates 64-hex key, saves it, marks it new" || bad "key generation"
 # Second boot with same data dir: key must persist and not be "new".
 OUT=$(env -i PATH="$ROOTFS/bin:$ROOTFS/sbin:$ROOTFS/usr/bin:$ROOTFS/usr/sbin" TENSOROS_TEST=1 \
-      TENSOROS_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" "$BB" sh "$MODELD" 2>&1); RC=$?
+      TENSOR_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" "$BB" sh "$MODELD" 2>&1); RC=$?
 k2=$(cat "$T/run/api_key" 2>/dev/null)
 [[ $RC == 0 && "$k1" == "$k2" && ! -f "$T/run/api_key_new" ]] && ok "key persists across reboots" || bad "key persistence"
 [[ "$(stat -c %a "$T/run/api_key")" == 600 ]] && ok "runtime key file is mode 600" || bad "key file mode"

@@ -45,6 +45,16 @@ else
 fi
 
 # --- 2. Configure + build ------------------------------------------------------------
+# If a previous build was killed mid-way (e.g. WSL shut down), it can leave
+# truncated object files that ninja treats as up to date; the link then fails
+# with undefined CUDA kernels. A marker detects that case and starts clean.
+if [[ "${CLEAN:-0}" == 1 || -f "$BLD/.tensoros-build-incomplete" ]]; then
+  log "Previous build did not finish (or CLEAN=1): removing $BLD"
+  rm -rf "$BLD"
+fi
+mkdir -p "$BLD"
+touch "$BLD/.tensoros-build-incomplete"
+
 # CPU flags: x86-64-v3 baseline (AVX2/FMA/F16C), not tuned to the build machine,
 # so the binary runs on other PCs too.
 log "Configuring (CUDA archs: $CUDA_ARCHS)"
@@ -63,6 +73,7 @@ cmake -S "$SRC" -B "$BLD" -G Ninja \
 log "Building ${TARGETS[*]} with $JOBS jobs (CUDA kernels take a while)"
 cmake --build "$BLD" --target "${TARGETS[@]}" -j "$JOBS" > "$BUILD_DIR/llama-build.log" 2>&1 \
   || { tail -n 30 "$BUILD_DIR/llama-build.log" >&2; die "build failed (log: $BUILD_DIR/llama-build.log)"; }
+rm -f "$BLD/.tensoros-build-incomplete"
 
 # --- 3. Stage binaries + CUDA runtime libraries (recreated every run) ----------------------
 log "Staging into $STAGE"

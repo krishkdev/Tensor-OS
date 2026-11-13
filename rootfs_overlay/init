@@ -3,7 +3,7 @@
 #
 # Boot flow:
 #   mounts -> NVIDIA driver (if an NVIDIA GPU is present) -> network
-#   -> USB data partition (label TENSOROS_DATA) -> tensor-modeld (config)
+#   -> USB data partition (label TENSOR_DATA) -> tensor-modeld (config)
 #   -> runit supervisor (tensor-inferenced = llama-server) -> debug shell
 #
 # Kernel command-line options:
@@ -81,6 +81,12 @@ elif has_nvidia_gpu; then
 fi
 T_GPU=$(now)
 
+# Only /init loads kernel modules. Without this, NVIDIA's libcuda runs the
+# program named in /proc/sys/kernel/modprobe ("modprobe nvidia") whenever the
+# driver isn't loaded, e.g. on a machine without an NVIDIA GPU, flooding the
+# console with "NVRM: No NVIDIA GPU found". It also stops kernel auto-loading.
+echo /bin/false > /proc/sys/kernel/modprobe
+
 # --- Network -----------------------------------------------------------------
 ip link set lo up
 NET_STATUS="skipped"
@@ -102,24 +108,27 @@ T_NET=$(now)
 LAN_IP=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
 
 # --- USB data partition --------------------------------------------------------
-DATA_STATUS="not found (no partition labelled TENSOROS_DATA)"
+DATA_STATUS="not found (no partition labelled TENSOR_DATA)"
 n=0
 while [ "$n" -lt 40 ]; do   # USB storage can take a few seconds to enumerate
-  DATA_DEV=$(findfs LABEL=TENSOROS_DATA 2>/dev/null) && break
+  DATA_DEV=$(findfs LABEL=TENSOR_DATA 2>/dev/null) && break
   sleep 0.25; n=$((n + 1))
 done
 if [ -n "$DATA_DEV" ]; then
   # exFAT is the standard (editable from Windows/macOS); ext4 also works
-  # (Linux users, and the QEMU test image).
-  DATA_FS=""
-  for fs in exfat ext4; do
-    if mount -t "$fs" -o rw,noatime "$DATA_DEV" /data 2>>/tmp/data-mount.log; then DATA_FS=$fs; break; fi
-  done
-  if [ -n "$DATA_FS" ]; then
-    DATA_STATUS="$DATA_DEV ($DATA_FS) on /data, $(df -h /data | awk 'NR==2{print $4}') free"
-  else
-    DATA_STATUS="$DATA_DEV found but mount failed (format it as exFAT; see /tmp/data-mount.log)"
-  fi
+  # (Linux users, and the QEMU/VirtualBox test image). Detect the type first,
+  # so the kernel doesn't log errors from trying the wrong filesystem.
+  DATA_FS=$(blkid "$DATA_DEV" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+  case "$DATA_FS" in
+    exfat|ext4)
+      if mount -t "$DATA_FS" -o rw,noatime "$DATA_DEV" /data 2>/tmp/data-mount.log; then
+        DATA_STATUS="$DATA_DEV ($DATA_FS) on /data, $(df -h /data | awk 'NR==2{print $4}') free"
+      else
+        DATA_STATUS="$DATA_DEV ($DATA_FS) found but mount failed (see /tmp/data-mount.log)"
+      fi ;;
+    *)
+      DATA_STATUS="$DATA_DEV has filesystem '${DATA_FS:-unknown}'; format it as exFAT" ;;
+  esac
 fi
 T_DATA=$(now)
 
@@ -219,8 +228,31 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
         "http://127.0.0.1:$PORT/v1/chat/completions" 2>/dev/null \
         && grep -q '"choices"' /tmp/chat.json || smoke "chat completion failed"
       [ -s /tmp/chat.json ] && echo "SMOKE: chat reply: $(head -c 300 /tmp/chat.json)"
+
+      # Acceptance #8: kill llama-server hard; runit must bring the API back.
+      old_pid=$(pidof llama-server)
+      if [ -n "$old_pid" ]; then
+        kill -9 $old_pid
+        sleep 2
+        if wait_for_api 300 && [ -n "$(pidof llama-server)" ] && [ "$(pidof llama-server)" != "$old_pid" ]; then
+          echo "SMOKE: crash recovery OK (pid $old_pid killed, now $(pidof llama-server))"
+        else
+          smoke "llama-server did not come back after kill -9"
+        fi
+      else
+        smoke "llama-server process not found"
+      fi
     else
       smoke "API not ready: $(cat /run/tensoros/inferenced.error 2>/dev/null || echo timeout)"
+    fi
+    # Console noise regressions (found by hand in VirtualBox):
+    if [ ! -e /dev/nvidiactl ] && dmesg | grep -q 'NVRM:'; then
+      smoke "something tried to load the NVIDIA driver on a machine without one ($(dmesg | grep -c 'NVRM:') NVRM messages)"
+    fi
+    dmesg | grep -q 'exFAT-fs.*\(invalid\|failed\)' && smoke "kernel logged exFAT errors while mounting the data partition"
+    # Acceptance #9 (compared across two boots by the caller): same key, same source.
+    if [ -f /run/tensoros/api_key ]; then
+      echo "SMOKE: api key fingerprint: $(sha256sum /run/tensoros/api_key | cut -c1-16) (from $KEY_SOURCE)"
     fi
     echo "SMOKE: RAM after boot: $(free -m | awk '/Mem:/{print $3" MB used, "$7" MB available"}')"
   fi

@@ -4,7 +4,7 @@
 #   -> $BUILD_DIR/usb/boot/   files for the FAT32 "TENSOROS" boot partition
 #        EFI/BOOT/BOOTX64.EFI  GRUB (UEFI, standalone, menu embedded)
 #        boot/bzImage, boot/initramfs.cpio.gz, tensoros.id
-#   -> $BUILD_DIR/usb/data/   initial contents of the "TENSOROS_DATA" partition
+#   -> $BUILD_DIR/usb/data/   initial contents of the "TENSOR_DATA" partition
 #        tensoros.conf, models/ (with the test model if WITH_MODEL=1)
 #   -> $BUILD_DIR/usb/tensoros-usb-test.img
 #        a small MBR disk image with the same layout for QEMU testing. Its data
@@ -88,7 +88,7 @@ test_data="$OUT/.data-test"
 rm -rf "$test_data"; cp -al "$DATADIR" "$test_data"
 rm "$test_data/tensoros.conf"
 sed "s|^GPU_LAYERS=.*|GPU_LAYERS=$TEST_GPU_LAYERS|" "$DATADIR/tensoros.conf" > "$test_data/tensoros.conf"
-mke2fs -q -t ext4 -L TENSOROS_DATA -d "$test_data" "$data_img" "${data_mb}M"
+mke2fs -q -t ext4 -L TENSOR_DATA -d "$test_data" "$data_img" "${data_mb}M"
 rm -rf "$test_data"
 
 truncate -s $(( total_sectors * 512 )) "$TESTIMG"

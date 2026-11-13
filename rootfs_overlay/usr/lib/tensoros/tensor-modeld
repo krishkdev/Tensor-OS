@@ -13,7 +13,7 @@
 # On failure writes /run/tensoros/error with a human-readable message, exits 1.
 
 # TENSOROS_* overrides exist only for tests/test_modeld.sh.
-DATA="${TENSOROS_DATA_DIR:-/data}"
+DATA="${TENSOR_DATA_DIR:-/data}"
 CONF="$DATA/tensoros.conf"
 STATE="$DATA/.tensoros"
 RUN="${TENSOROS_RUN_DIR:-/run/tensoros}"
@@ -32,7 +32,7 @@ is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 6 ]; }
 in_range() { is_uint "$1" && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
 
 # --- Data partition + config file ------------------------------------------------
-[ "${TENSOROS_TEST:-0}" = 1 ] || mountpoint -q "$DATA" || err "USB data partition (label TENSOROS_DATA) not found or not mounted."
+[ "${TENSOROS_TEST:-0}" = 1 ] || mountpoint -q "$DATA" || err "USB data partition (label TENSOR_DATA) not found or not mounted."
 mkdir -p "$STATE" "$DATA/models"
 
 if [ ! -f "$CONF" ]; then

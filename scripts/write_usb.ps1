@@ -9,7 +9,7 @@
   Full write (ERASES the whole drive):
     MBR partition table
       1. FAT32 "TENSOROS"       boot partition: UEFI GRUB, kernel, initramfs
-      2. exFAT "TENSOROS_DATA"  rest of the drive: models/, tensoros.conf
+      2. exFAT "TENSOR_DATA"  rest of the drive: models/, tensoros.conf
   -UpdateOS: replace only the boot partition files on an existing TensorOS
   drive; models, tensoros.conf and the API key are kept.
 
@@ -93,7 +93,14 @@ function Verify-Same($a, $b) {
 
 $volumes = Get-Partition -DiskNumber $DiskNumber -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue
 $bootVol = $volumes | Where-Object FileSystemLabel -eq 'TENSOROS' | Select-Object -First 1
-$dataVol = $volumes | Where-Object FileSystemLabel -eq 'TENSOROS_DATA' | Select-Object -First 1
+$dataVol = $volumes | Where-Object FileSystemLabel -eq 'TENSOR_DATA' | Select-Object -First 1
+# Drives written by an early v0.2 build: the data partition's label was too long
+# for exFAT (max 11 characters), so Windows left it blank. -UpdateOS repairs it.
+$unlabeledData = $null
+if (-not $dataVol -and $bootVol) {
+  $unlabeledData = Get-Partition -DiskNumber $DiskNumber -PartitionNumber 2 -ErrorAction SilentlyContinue |
+    Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.FileSystem -eq 'exFAT' -and -not $_.FileSystemLabel }
+}
 
 Write-Host ""
 "Target: disk {0}: {1}, {2:N1} GB" -f $disk.Number, $disk.FriendlyName, ($disk.Size / 1GB) | Write-Host
@@ -102,7 +109,13 @@ Write-Host ""
 
 if ($UpdateOS) {
   # --- Update OS files only -------------------------------------------------------------
-  if (-not $bootVol -or -not $dataVol) { Die "Disk $DiskNumber is not a TensorOS drive (no TENSOROS + TENSOROS_DATA volumes). Do a full write instead." }
+  if ($bootVol -and $unlabeledData) {
+    Log "Data partition ($($unlabeledData.DriveLetter):) has no label; naming it TENSOR_DATA"
+    Set-Volume -InputObject $unlabeledData -NewFileSystemLabel "TENSOR_DATA" -ErrorAction Stop
+    $dataVol = Get-Partition -DiskNumber $DiskNumber -PartitionNumber 2 | Get-Volume
+    if ($dataVol.FileSystemLabel -ne 'TENSOR_DATA') { Die "Could not set the data partition label." }
+  }
+  if (-not $bootVol -or -not $dataVol) { Die "Disk $DiskNumber is not a TensorOS drive (no TENSOROS + TENSOR_DATA volumes). Do a full write instead." }
   if (-not $bootVol.DriveLetter) { Die "The TENSOROS boot volume has no drive letter. Assign one in Disk Management." }
   $srcMB = [math]::Ceiling(((Get-ChildItem $bootSrc -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB)
   if ($srcMB -gt ($bootVol.Size / 1MB) - 16) { Die "New OS files ($srcMB MB) don't fit the boot partition. Do a full write (this erases models)." }
@@ -122,22 +135,46 @@ Warn "This ERASES EVERYTHING on disk $DiskNumber ($($disk.FriendlyName))."
 $answer = Read-Host "Type ERASE $DiskNumber to continue"
 if ($answer -ne "ERASE $DiskNumber") { Die "Cancelled. Nothing was changed." }
 
-Log "Wiping disk $DiskNumber"
-if ($disk.PartitionStyle -ne 'RAW') {
-  Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false
+# Disk numbers can change if devices are plugged in or out: make sure disk
+# $DiskNumber is still the exact drive the user confirmed (same serial + size).
+$now = Get-Disk -Number $DiskNumber -ErrorAction Stop
+if ($now.SerialNumber -ne $disk.SerialNumber -or $now.Size -ne $disk.Size -or $now.BusType -ne 'USB') {
+  Die "Disk $DiskNumber changed since you confirmed it. Nothing was changed; run again."
 }
-Initialize-Disk -Number $DiskNumber -PartitionStyle MBR
+
+# Clear-Disk can report success on USB sticks without removing partitions, so
+# wipe with diskpart, which is reliable on removable drives, then verify.
+Log "Wiping disk $DiskNumber (diskpart clean)"
+$dpScript = Join-Path $env:TEMP "tensoros-diskpart.txt"
+"select disk $DiskNumber`r`nclean`r`nconvert mbr`r`nrescan`r`n" | Out-File $dpScript -Encoding ascii
+$dpOut = & diskpart.exe /s $dpScript 2>&1 | Out-String
+Remove-Item $dpScript -ErrorAction SilentlyContinue
+if ($LASTEXITCODE -ne 0 -or $dpOut -notmatch 'succeeded in cleaning') {
+  Write-Host $dpOut
+  Die "diskpart could not wipe disk $DiskNumber (see output above). Close any Explorer windows showing the USB drive and try again."
+}
+Update-HostStorageCache
+Start-Sleep -Seconds 2
+$disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
+if ($disk.PartitionStyle -ne 'MBR') { Die "Disk $DiskNumber is $($disk.PartitionStyle) after wiping, expected MBR." }
+if (Get-Partition -DiskNumber $DiskNumber -ErrorAction SilentlyContinue) { Die "Disk $DiskNumber still has partitions after wiping." }
 
 Log "Creating boot partition (FAT32, $bootMB MB)"
-$bp = New-Partition -DiskNumber $DiskNumber -Size ([int64]$bootMB * 1MB) -MbrType FAT32 -IsActive -AssignDriveLetter
-Format-Volume -Partition $bp -FileSystem FAT32 -NewFileSystemLabel "TENSOROS" -Confirm:$false | Out-Null
+$bp = New-Partition -DiskNumber $DiskNumber -Size ([int64]$bootMB * 1MB) -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
+Format-Volume -Partition $bp -FileSystem FAT32 -NewFileSystemLabel "TENSOROS" -Confirm:$false -ErrorAction Stop | Out-Null
 
 Log "Creating data partition (exFAT, rest of the drive)"
-$dp = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -MbrType IFS -AssignDriveLetter
-Format-Volume -Partition $dp -FileSystem exFAT -NewFileSystemLabel "TENSOROS_DATA" -Confirm:$false | Out-Null
+$dp = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -MbrType IFS -AssignDriveLetter -ErrorAction Stop
+Format-Volume -Partition $dp -FileSystem exFAT -NewFileSystemLabel "TENSOR_DATA" -Confirm:$false -ErrorAction Stop | Out-Null
 
 $bp = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $bp.PartitionNumber
 $dp = Get-Partition -DiskNumber $DiskNumber -PartitionNumber $dp.PartitionNumber
+# TensorOS finds its partitions by label, so check Windows really set them
+# (it silently drops labels that are too long for the filesystem).
+foreach ($pair in @(@($bp, 'TENSOROS'), @($dp, 'TENSOR_DATA'))) {
+  $lbl = ($pair[0] | Get-Volume).FileSystemLabel
+  if ($lbl -ne $pair[1]) { Die "Partition $($pair[0].PartitionNumber) is labelled '$lbl', expected '$($pair[1])'." }
+}
 $b = "$($bp.DriveLetter):\"
 $d = "$($dp.DriveLetter):\"
 
@@ -153,6 +190,6 @@ Get-ChildItem (Join-Path $dataSrc "models") -File -ErrorAction SilentlyContinue 
   if ((Get-Item $dst).Length -ne $_.Length) { Die "Verification failed: $dst has the wrong size" }
 }
 
-Log "Done: disk $DiskNumber has TensorOS $version."
+Log "Done: disk $DiskNumber has $version."
 Log "  Boot partition: $b   Data partition: $d (edit tensoros.conf here)"
 Log "Next: eject the drive, boot the laptop from it (Secure Boot off), choose the USB in the boot menu."

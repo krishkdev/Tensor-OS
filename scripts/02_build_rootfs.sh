@@ -171,8 +171,14 @@ done < <(find "$ROOTFS" -type f \( -perm -u+x -o -name '*.so*' \) ! -name '*.ko'
 
 # --- 6. Package -----------------------------------------------------------------
 log "Packaging $OUT"
-# With NVIDIA/CUDA the rootfs is hundreds of MB: use parallel gzip if available.
-if command -v pigz >/dev/null; then GZIP_CMD="pigz -6"; else GZIP_CMD="gzip -6"; fi
+# With NVIDIA/CUDA the rootfs is ~1 GB. zstd decompresses several times faster
+# than gzip at boot (kernel has CONFIG_RD_ZSTD), so prefer it when installed
+# (apt install zstd). The kernel detects the format itself; the file keeps its
+# .cpio.gz name so the other scripts don't change.
+if command -v zstd >/dev/null; then GZIP_CMD="zstd -q -T0 -10"
+elif command -v pigz >/dev/null; then GZIP_CMD="pigz -6"
+else GZIP_CMD="gzip -6"; warn "zstd not installed: using gzip (slower boot). Fix: sudo apt install zstd"; fi
+log "Compressing with: $GZIP_CMD"
 # Archive 1: device nodes (needs no root thanks to gen_init_cpio).
 # Archive 2: the rootfs tree, owned by root.
 # The kernel unpacks concatenated cpio archives in order.
