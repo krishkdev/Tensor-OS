@@ -13,8 +13,24 @@ The value of TensorOS is **appliance simplicity**, not raw speed:
 
 Performance claims must be backed by measurements (see **Benchmarking** below). We don't assume a stripped OS makes inference faster. Inference is bound by GPU memory bandwidth, and a headless stock server already uses almost no VRAM.
 
+### Product Vision (decided 2026-11-15)
+* **What it is:** a **usable AI appliance**, not a general-purpose OS. No package manager, no desktop, no installing apps. Like a router or NAS: it does one job, and ships with the tools needed to operate, inspect and fix it.
+* **Who it's for:** **developers first**, then **enterprises** over time. Developers adopt tools and bring them into companies; enterprise features come later (see Phase 6).
+* **How it's used:** over the **network first**. Other devices and code talk to the OpenAI-compatible API (OpenAI SDKs, LangChain, curl, the built-in web chat). Chatting on the machine's own screen (`tensor chat`) is a small extra for demos. An **AI agent sandbox** (the model running commands inside the OS, reset on every reboot) is a possible later product line, not current scope.
+* **Target hardware:** PCs people already have, mainly **gaming PCs and office/developer workstations** with an NVIDIA GPU, booted from USB. Dedicated servers come later with the enterprise work.
+* **Pitch:** *"Turn the PC you already have into a private, OpenAI-compatible AI server, with all of its GPU memory, in 5 minutes. Unplug the USB and it's your normal PC again."*
+
+#### Positioning rules (honest claims only)
+* **The main value is time and reliability:** minutes instead of hours of driver/CUDA/runtime setup, the same every boot, self-recovering after crashes and reboots.
+* **Memory claim: compare against the OS the machine would otherwise run (Windows, desktop Linux), not against Ubuntu Server.** Measured on the dev laptop: Windows desktop apps hold ~1 GB of the RTX 5050's 8 GB VRAM. A headless Ubuntu Server uses almost no VRAM and only slightly more RAM than TensorOS could, so "lighter than Ubuntu Server" is **not** a selling point. Don't make it.
+* **Current caveat:** TensorOS v0.2 uses ~1.1 GB RAM because the whole rootfs (including CUDA libraries) sits in RAM. Fix it (SquashFS, Phase 3) before making any RAM claim.
+* Every number in marketing or docs must come from `docs/benchmarks/`.
+
+#### Business direction (for later, but don't block it)
+Likely **open core**: the OS free (possibly open source) for developers; paid enterprise features such as fleet management, signed updates, security features and support. Keep this in mind for licensing (Phase 4 license review) and for architecture: immutable versioned images, one validated config file that can be pushed centrally, room for stronger auth than a single API key, and health/metrics endpoints.
+
 ### Distribution: Lite and Ready
-One codebase and one OS image, shipped two ways (Phase 2.5):
+One codebase and one OS image, shipped two ways (Phase 4):
 * **TensorOS Lite:** the OS plus an empty data partition. The user adds a model.
 * **TensorOS Ready:** the same OS, with a default model preloaded on the data partition.
 
@@ -57,21 +73,25 @@ Keep `/init` minimal. Separate responsibilities into small scripts (shell script
 ### USB Layout (v0.2)
 | Partition | Filesystem | Contents |
 |---|---|---|
-| 1. EFI boot | FAT32 | GRUB (UEFI + BIOS), kernel, initramfs (the OS). Replaceable for OS updates. |
-| 2. `TENSOR_DATA` | **exFAT** | `models/*.gguf`, `tensoros.conf` (user-editable in Notepad), `.tensoros/` (generated state: API key, logs). |
+| 1. `TENSOROS` | FAT32, active | Standalone UEFI GRUB (`EFI/BOOT/BOOTX64.EFI`), kernel, initramfs (the OS), `tensoros.id` marker. Replaceable for OS updates (`write_usb.ps1 -UpdateOS`). |
+| 2. `TENSOR_DATA` | **exFAT** | `models/*.gguf`, `tensoros.conf` (user-editable in Notepad), `.tensoros/` (generated state: API key, events log). |
 
-exFAT is used because Windows, macOS and Linux can all read and write it and it holds files over 4 GB (an 8B model is ~5 GB). FAT32 can't; ext4 isn't writable from Windows. `/init` finds the data partition **by label**, not by device name.
+MBR partition table (the layout most bootable USB tools use; UEFI firmware boots it reliably). The USB boots via UEFI only; the Phase 1 ISO remains the BIOS path.
 
-Planned later (not in v0.2): a third, encrypted state partition for secrets (Phase 4). Paths must be designed so it can be added without changing anything else. Note that exFAT has no Unix permissions and anyone holding the USB stick can read it; real protection needs encryption.
+exFAT is used because Windows, macOS and Linux can all read and write it and it holds files over 4 GB (an 8B model is ~5 GB). FAT32 can't; ext4 isn't writable from Windows (ext4 is also accepted, for Linux users and the QEMU/VirtualBox test image). `/init` finds the data partition **by label**, not by device name, and detects its filesystem with `blkid` before mounting. **Labels must be 11 characters or fewer:** exFAT and FAT32 can't hold longer ones, and Windows drops them silently (this is why it's `TENSOR_DATA`, not `TENSOROS_DATA`).
+
+Planned later (not in v0.2): a third, encrypted state partition for secrets (Phase 6). Paths must be designed so it can be added without changing anything else. Note that exFAT has no Unix permissions and anyone holding the USB stick can read it; real protection needs encryption.
 
 ### Configuration (`tensoros.conf`)
 ```
-MODEL=models/qwen3-1.7b-q4_k_m.gguf
+MODEL=models/Qwen3-1.7B-Q8_0.gguf
 PORT=8080
 CONTEXT=8192
+GPU_LAYERS=all
 ALLOW_LAN=true
 API_KEY=
 ```
+`GPU_LAYERS` is `all` or 0–999; `0` runs on the CPU (VMs). With no NVIDIA GPU and `GPU_LAYERS` not 0, the inference service refuses to start with a clear error instead of silently falling back to the CPU.
 * **Never `source` the file** (that would execute it as shell code). Parse `KEY=VALUE` lines against a whitelist of known keys, strip CRLF (it will be edited on Windows), and validate every value: `PORT` numeric 1–65535, `CONTEXT` numeric within bounds, `MODEL` a relative path inside `models/` with no `..`, `ALLOW_LAN` `true|false`, `API_KEY` a safe character set. Unknown keys or invalid values produce a clear error on screen.
 * **Model loading:** load exactly the configured `MODEL`. If it's missing or the runtime fails to initialize (e.g. out of VRAM), report a meaningful error. **Never** silently switch to another model. Hardware-aware model selection waits until we have performance data.
 
@@ -79,10 +99,12 @@ API_KEY=
 * The API is reachable on the LAN (`ALLOW_LAN=true`) and **always requires an API key**. `llama-server` runs with `--api-key`. There is no unauthenticated mode.
 * If `API_KEY` is empty, generate a cryptographically secure key on first boot (from `/dev/urandom`), persist it to `.tensoros/api_key` on the data partition, and show it on the console **only during that first boot**. Later boots say where it's stored. The user can also read it by plugging the USB into another computer.
 * `ALLOW_LAN=false` binds to `127.0.0.1` only.
-* **Plain HTTP is not secure on untrusted networks:** the key can be intercepted. Phase 2 is for a trusted development LAN only, with no internet-facing port forwarding. Document this clearly. TLS (or an encrypted tunnel) and firewall rules come before any broader deployment.
+* **Plain HTTP is not secure on untrusted networks:** the key can be intercepted. Phase 2 is for a trusted development LAN only, with no internet-facing port forwarding. Document this clearly. TLS (or an encrypted tunnel) and firewall rules (Phase 6) come before any broader deployment.
 
 ### RAM Usage Watch
-The current design unpacks the whole rootfs into RAM (initramfs). With NVIDIA and CUDA libraries that could cost close to 1 GB of RAM. **Measure the actual RAM cost** once Phase 2 components are added. If it's too high, switch to a small boot initramfs plus a compressed read-only **SquashFS** root mounted from the boot partition (loaded on demand, not copied into RAM). Not required for v0.2 unless the measurements demand it.
+The current design unpacks the whole rootfs into RAM (initramfs). **Measured (v0.2):** initramfs 598 MB compressed (gzip), rootfs 965 MB, ~1.1 GB RAM used after boot; kernel → `/init` rose from 0.63 s to ~2.4–2.5 s in QEMU/KVM (unpacking). Almost all of it is CUDA (`libcublasLt` alone is 493 MB). **Decision:** move to a small boot initramfs plus a compressed read-only **SquashFS** root mounted from the boot partition (read on demand, not copied into RAM) in Phase 3. Quick partial win: install `zstd` in WSL; `02_build_rootfs.sh` then uses zstd automatically (faster unpacking).
+
+Also: `/init` is the only thing allowed to load kernel modules. It sets `/proc/sys/kernel/modprobe` to `/bin/false` after loading them, because NVIDIA's libcuda otherwise runs `modprobe nvidia` on its own when the driver isn't loaded.
 
 ## Benchmarking (Required Before Making Performance Claims)
 Compare TensorOS against **stock Ubuntu Server/Minimal** (headless) on the **same hardware, same model file and quantization, same `llama-server` build and flags**. Measure:
@@ -110,31 +132,47 @@ Custom 6.6 kernel, static BusyBox + glibc initramfs, PID 1 `/init` with DHCP and
 
 Build: `scripts/00_check_env.sh`, `01_build_kernel.sh`, `02_build_rootfs.sh`, `03_build_iso.sh`; test: `scripts/run_qemu.sh [--iso] [--smoke]`, `scripts/run_vbox.ps1 [-SelfTest]`.
 
-### Phase 2 — AI Inference Appliance (v0.2) ⏳ Next (not started)
-On the development laptop (RTX 5050, Ethernet, booted from USB):
-1. Kernel: EFI framebuffer console, USB storage, exFAT, `r8169`; ISO/USB boots via UEFI (`grub-efi-amd64-bin`).
-2. NVIDIA open kernel modules + matching `libcuda.so` + CUDA runtime libraries.
-3. `llama-server` built with CUDA for `sm_120` in WSL; tested on the GPU through WSL first.
-4. USB image with EFI boot + exFAT `TENSOR_DATA` partitions.
-5. `tensoros.conf` parsing/validation, API key generation, `tensor-modeld` / `tensor-inferenced`, runit supervision.
-6. First model: **Qwen3 1.7B GGUF** (Q4_K_M) to validate the full flow; then **Qwen3 8B** for realistic testing.
+### Phase 2 — AI Inference Appliance (v0.2) ⏳ In progress: built and VM-tested, laptop test pending
+Built: kernel Phase 2 options (EFI framebuffer, USB/UAS, exFAT, `r8169`, USB HID); NVIDIA 620.70.06 open modules + firmware + `libcuda` (`04_build_nvidia.sh`); `llama-server` from llama.cpp `b12332` with CUDA 13.3 for `sm_120` (`05_build_llama.sh`); test model **Qwen3 1.7B Q8_0** from Qwen's official repo, checksum pinned (`fetch_model.sh`; Qwen publishes no Q4_K_M for 1.7B); `tensor-modeld` (37 unit tests in `tests/test_modeld.sh`), `tensor-inferenced` under runit; USB builder (`06_build_usb.sh`) and Windows writer (`write_usb.ps1`); `run_qemu.sh --usb` (OVMF) and `run_vbox.ps1 -Usb` (VirtualBox UEFI).
+
+Measured so far: on the RTX 5050 through WSL, ~9,900 tok/s prompt and ~157 tok/s generation (Qwen3 1.7B Q8_0), 3.1 GB VRAM. In VMs (CPU only): API ready ~20–60 s after power-on.
 
 **Phase 2 acceptance criteria.** v0.2 is complete only when all of these pass:
-1. Cold boots on the RTX 5050 laptop from USB.
-2. Detects and initializes the NVIDIA GPU.
-3. Mounts the USB data partition.
-4. Reads and validates `tensoros.conf` (and rejects invalid values with a clear error).
-5. Loads Qwen3 1.7B with GPU acceleration (layers offloaded to the GPU).
-6. Exposes an API-key-authenticated inference endpoint on the trusted LAN (unauthenticated requests are rejected).
-7. Completes a real inference request from another machine on the network.
-8. Automatically restarts the inference server after an unexpected crash (e.g. `kill -9`).
-9. Recovers after a reboot with no manual intervention (same API key, same model, API back up).
+1. Cold boots on the RTX 5050 laptop from USB. ⏳ laptop
+2. Detects and initializes the NVIDIA GPU. ⏳ laptop
+3. Mounts the USB data partition. ✅ QEMU/VirtualBox (ext4); exFAT on the real stick ⏳ laptop
+4. Reads and validates `tensoros.conf` (and rejects invalid values with a clear error). ✅
+5. Loads Qwen3 1.7B with GPU acceleration (layers offloaded to the GPU). ⏳ laptop (works in WSL)
+6. Exposes an API-key-authenticated inference endpoint on the trusted LAN (unauthenticated requests are rejected). ✅
+7. Completes a real inference request from another machine on the network. ✅ from Windows into VirtualBox; ⏳ over real LAN
+8. Automatically restarts the inference server after an unexpected crash (e.g. `kill -9`). ✅
+9. Recovers after a reboot with no manual intervention (same API key, same model, API back up). ✅ (cold reboot; VirtualBox's EFI firmware crashes on *warm* reset, QEMU/OVMF doesn't, so it's a VirtualBox bug)
 
-### Phase 2.5 — Distributable Builds
-Produce Lite and Ready USB images from one build, a README with hardware requirements (initially: NVIDIA RTX 20-series or newer, Ethernet, UEFI with Secure Boot off), and test clean boots and model updates. Review licenses before distributing anything: model licenses (Qwen/Mistral Apache 2.0 preferred for Ready), NVIDIA driver and CUDA redistribution terms. **Before starting:** re-evaluate the build system (custom scripts vs. Buildroot vs. Debian-based userspace).
+**Also part of finishing Phase 2:** one measurement for the pitch: free VRAM and RAM on the laptop under Windows (normal apps open) vs. TensorOS with the model loaded. Record it in `docs/benchmarks/`.
 
-### Phase 3 — Performance Benchmarks
-See **Benchmarking**. Results in `docs/benchmarks/`.
+Laptop test prerequisites: BitLocker is on for C:, so suspend it before turning off Secure Boot (`manage-bde -protectors -disable C: -RebootCount 3`) and have the recovery key; Acer BIOS needs a supervisor password set before Secure Boot can be changed; Ethernet cable plugged in.
 
-### Phase 4 — Production Readiness
-Hardware compatibility (more NICs, Wi-Fi, more GPUs), secure networking (TLS, firewall), encrypted state/secrets partition (TPM-backed), Secure Boot signing, signed OS updates, reliable boot recovery, monitoring, fleet management.
+### Phase 3 — Developer-Ready (v0.3)
+Make TensorOS pleasant for a developer to operate:
+* `curl` (built with HTTPS support).
+* SSH access (small server such as `dropbear`), using a public key the user puts on the data partition. Never password login.
+* A `tensor` command: `tensor status` (GPU, model, API, memory, uptime), `tensor logs`, `tensor pull <model>` (download from Hugging Face with checksum verification), `tensor chat` (chat on the console), `tensor config` (edit + validate).
+* `nano` alongside `vi`.
+* SquashFS root + zstd: RAM back down and kernel → `/init` back toward 1 s.
+* Quickstart docs: boot, then OpenAI SDK (Python/JS) and curl examples.
+* Qwen3 8B as the realistic default test model.
+
+### Phase 4 — Public Developer Release (v0.4)
+Others can download and use it:
+* Lite and Ready USB images from one build (see **Distribution**).
+* Support NVIDIA RTX 20–50 series (`CUDA_ARCHS`, Turing firmware), and a hardware compatibility list.
+* README with requirements (initially: NVIDIA RTX 20-series or newer, Ethernet, UEFI with Secure Boot off).
+* License review before distributing anything: model licenses (Qwen/Mistral Apache 2.0 preferred for Ready), NVIDIA driver and CUDA redistribution terms, and the open-core decision.
+* **Before starting:** re-evaluate the build system (custom scripts vs. Buildroot vs. Debian-based userspace).
+* Wi-Fi (many developers use laptops): driver + firmware + credentials on the data partition.
+
+### Phase 5 — Benchmarks
+See **Benchmarking**: TensorOS vs. Windows vs. Ubuntu Server on the same hardware. Results in `docs/benchmarks/`. Only these numbers may be used in public claims.
+
+### Phase 6 — Enterprise
+Fleet management, secure networking (TLS, firewall), stronger auth (tokens/SSO), encrypted state/secrets partition (TPM-backed), Secure Boot signing, signed A/B OS updates, reliable boot recovery, monitoring/metrics, broader hardware (more NICs, more GPUs, dedicated servers).

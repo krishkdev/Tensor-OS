@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download a GGUF model into $BUILD_DIR/models and verify its checksum.
-# Used for testing and for the "Ready" image (Phase 2.5).
+# Used for testing and for the "Ready" image (Phase 4).
 #
 # Default: Qwen3 1.7B Q8_0 from Qwen's official repo (Apache 2.0).
 #
