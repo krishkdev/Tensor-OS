@@ -95,6 +95,11 @@ CONFIG_HID=y
 CONFIG_HID_GENERIC=y
 CONFIG_USB_HID=y
 
+# --- Stripped: Intel SMBus controller. Not needed (no sensors/EEPROM access),
+# and on some laptops the firmware owns the bus, so the driver logs
+# "i801_smbus ... Transaction timeout / SMBus is busy" at boot (Mi Notebook 14). ---
+# CONFIG_I2C_I801 is not set
+
 # --- Stripped: legacy peripherals and input devices ---
 # CONFIG_PARPORT is not set
 # CONFIG_PCCARD is not set

@@ -32,15 +32,20 @@ CMDLINE=$(cat /proc/cmdline)
 has_opt() { case " $CMDLINE " in *" $1 "*) return 0 ;; esac; return 1; }
 
 hostname -F /etc/hostname
-echo 0 > /proc/sys/kernel/printk_ratelimit 2>/dev/null
-# Keep kernel chatter off the console once we're up (still in dmesg).
+# During boot, show kernel warnings and errors on screen (helps diagnose
+# hardware problems). After the banner they're turned off; see "Services".
 echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null
 
 # --- NVIDIA driver -----------------------------------------------------------------
+NV_PCI=""   # vendor:device of the first NVIDIA GPU, e.g. 10de:1c94
 has_nvidia_gpu() {
   for d in /sys/bus/pci/devices/*; do
     [ "$(cat "$d/vendor" 2>/dev/null)" = "0x10de" ] || continue
-    case "$(cat "$d/class" 2>/dev/null)" in 0x03*) return 0 ;; esac   # display/3D controller
+    case "$(cat "$d/class" 2>/dev/null)" in
+      0x03*)   # display/3D controller
+        NV_PCI="10de:$(sed 's/^0x//' "$d/device")"
+        return 0 ;;
+    esac
   done
   return 1
 }
@@ -48,7 +53,17 @@ has_nvidia_gpu() {
 load_nvidia() {
   local mods=/lib/modules/$(uname -r)/extra
   [ -f "$mods/nvidia.ko" ] || { GPU_STATUS="driver not included in this build"; return 1; }
-  insmod "$mods/nvidia.ko" 2>/tmp/nvidia.log || { GPU_STATUS="nvidia.ko failed to load (see dmesg)"; return 1; }
+  if ! insmod "$mods/nvidia.ko" 2>/tmp/nvidia.log; then
+    # The open kernel modules need the GPU System Processor (GSP), which only
+    # RTX 20-series (Turing) and newer have. Say so plainly instead of "see dmesg".
+    # (NVIDIA's message wraps over several dmesg lines, so match single-line pieces.)
+    if dmesg | grep -qF -e 'is not supported by open' -e 'System Processor (GSP)'; then
+      GPU_STATUS="NVIDIA GPU $NV_PCI is too old for TensorOS's driver (needs RTX 20-series / Turing or newer)"
+    else
+      GPU_STATUS="nvidia.ko failed to load for GPU $NV_PCI (see: dmesg | grep NVRM)"
+    fi
+    return 1
+  fi
   insmod "$mods/nvidia-uvm.ko" 2>>/tmp/nvidia.log || { GPU_STATUS="nvidia-uvm.ko failed to load (see dmesg)"; return 1; }
 
   # No udev: create the device nodes the CUDA driver expects.
@@ -75,10 +90,14 @@ load_nvidia() {
 
 GPU_STATUS="no NVIDIA GPU found"
 if has_opt tensoros.nogpu=1; then
-  GPU_STATUS="disabled (tensoros.nogpu=1)"
+  # An explicit choice at boot ("CPU only" menu entry): run on the CPU even if
+  # tensoros.conf says GPU_LAYERS=all. tensor-inferenced reads this marker.
+  GPU_STATUS="not used: CPU only was chosen in the boot menu"
+  touch /run/tensoros/force_cpu
 elif has_nvidia_gpu; then
   load_nvidia
 fi
+echo "$GPU_STATUS" > /run/tensoros/gpu_status
 T_GPU=$(now)
 
 # Only /init loads kernel modules. Without this, NVIDIA's libcuda runs the
@@ -86,6 +105,12 @@ T_GPU=$(now)
 # driver isn't loaded, e.g. on a machine without an NVIDIA GPU, flooding the
 # console with "NVRM: No NVIDIA GPU found". It also stops kernel auto-loading.
 echo /bin/false > /proc/sys/kernel/modprobe
+# That isn't enough on its own: on a machine with an unsupported NVIDIA GPU
+# (e.g. an MX350), libcuda calls /sbin/modprobe directly, ~10 times a second,
+# each attempt failing with NVRM errors. So lock module loading entirely: from
+# here until reboot the kernel refuses to load any module, whoever asks. This
+# is one-way, and also hardens the appliance (no new kernel code after boot).
+echo 1 > /proc/sys/kernel/modules_disabled
 
 # --- Network -----------------------------------------------------------------
 ip link set lo up
@@ -157,6 +182,11 @@ echo "  config          : $CONFIG_STATUS"
 echo
 
 # --- Services ------------------------------------------------------------------
+# From now on the screen belongs to the banner, the API-ready message and the
+# debug shell: only critical kernel messages (e.g. a panic) are printed there.
+# Everything is still recorded; read it with `dmesg`.
+echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null
+
 # Copy service definitions to /run so runit's supervise/ state is writable
 # even when the root filesystem becomes read-only later.
 mkdir -p /run/service
@@ -250,6 +280,16 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
       smoke "something tried to load the NVIDIA driver on a machine without one ($(dmesg | grep -c 'NVRM:') NVRM messages)"
     fi
     dmesg | grep -q 'exFAT-fs.*\(invalid\|failed\)' && smoke "kernel logged exFAT errors while mounting the data partition"
+    # Module loading must be locked after boot (found on a real laptop with an
+    # unsupported NVIDIA GPU, where libcuda kept calling modprobe directly).
+    [ "$(cat /proc/sys/kernel/modules_disabled)" = 1 ] || smoke "module loading is not locked after boot"
+    if [ ! -d /proc/driver/nvidia ]; then
+      before=$(dmesg | grep -c 'NVRM:')
+      modprobe nvidia 2>/dev/null && smoke "modprobe nvidia succeeded after boot"
+      insmod "/lib/modules/$(uname -r)/extra/nvidia.ko" 2>/dev/null && smoke "insmod nvidia.ko succeeded after boot"
+      [ "$(dmesg | grep -c 'NVRM:')" = "$before" ] || smoke "loading the NVIDIA driver after boot reached the kernel"
+      echo "SMOKE: module loading locked OK"
+    fi
     # Acceptance #9 (compared across two boots by the caller): same key, same source.
     if [ -f /run/tensoros/api_key ]; then
       echo "SMOKE: api key fingerprint: $(sha256sum /run/tensoros/api_key | cut -c1-16) (from $KEY_SOURCE)"

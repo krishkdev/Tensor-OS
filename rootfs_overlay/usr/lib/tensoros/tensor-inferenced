@@ -10,7 +10,28 @@ event() {
   echo "tensor-inferenced: $*"
   [ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$EVENTS" 2>/dev/null
 }
-fail() { event "ERROR: $*"; echo "$*" > "$RUN/inferenced.error"; exit 1; }
+# Errors that can't fix themselves (no usable GPU, missing llama-server): log
+# each distinct one once, then wait 5 minutes before runit tries again, so a
+# misconfigured box doesn't retry every few seconds and wear out the USB drive.
+# `sv restart /run/service/tensor-inferenced` retries immediately after a fix.
+fail() {
+  echo "$*" > "$RUN/inferenced.error"
+  if [ "$(cat "$RUN/inferenced.last_error" 2>/dev/null)" != "$*" ]; then
+    event "ERROR: $*"
+    echo "$*" > "$RUN/inferenced.last_error"
+  fi
+  echo "tensor-inferenced: not starting; retrying in 5 minutes"
+  sleep 300
+  exit 1
+}
+
+# A GPU is usable only if the NVIDIA kernel driver has initialized one. Don't go
+# by /dev/nvidia* files: nvidia-smi creates those itself even when no driver is
+# loaded, which made an unsupported GPU look usable.
+gpu_usable() {
+  for g in /proc/driver/nvidia/gpus/*; do [ -e "$g" ] && return 0; done
+  return 1
+}
 
 rm -f "$RUN/inferenced.error"
 
@@ -26,10 +47,15 @@ fi
 
 [ -x "$LLAMA_SERVER" ] || fail "llama-server is not included in this TensorOS build"
 
-if [ -e /dev/nvidiactl ]; then
+if [ -f "$RUN/force_cpu" ]; then
+  # "CPU only" was picked in the boot menu: an explicit choice, so it wins
+  # over GPU_LAYERS in tensoros.conf.
+  GPU_LAYERS=0
+  DEVICE="CPU (chosen in the boot menu)"
+elif gpu_usable; then
   DEVICE="NVIDIA GPU"
 elif [ "$GPU_LAYERS" != 0 ]; then
-  fail "No NVIDIA GPU is available (driver not loaded). Set GPU_LAYERS=0 in tensoros.conf to run on the CPU."
+  fail "No usable NVIDIA GPU: $(cat "$RUN/gpu_status" 2>/dev/null || echo 'driver not loaded'). To run on the CPU, choose 'CPU only' in the boot menu, or set GPU_LAYERS=0 in tensoros.conf."
 else
   DEVICE="CPU"
 fi
