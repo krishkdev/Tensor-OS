@@ -71,6 +71,7 @@ for libdir in "$STAGE/usr/lib/x86_64-linux-gnu" "$STAGE/lib/x86_64-linux-gnu"; d
   [[ -d "$libdir" ]] || continue
   find "$libdir" -maxdepth 1 \( -type f -o -type l \) -name 'lib*.so*' \
     ! -name 'libcuda*' ! -name 'libnvidia-*' ! -name 'libcudart*' ! -name 'libcublas*' \
+    ! -name 'libllama*' ! -name 'libggml*' ! -name 'libmtmd*' \
     -printf '  dropping %f (provided by Ubuntu packages)\n' -delete
 done
 
@@ -118,7 +119,7 @@ mmdebstrap \
   --customize-hook="find \"\$1\" -xdev -uid $(id -u) -exec chown -h 0:0 {} +" \
   --customize-hook='chroot "$1" ldconfig' \
   --customize-hook="chroot \"\$1\" depmod -a $KREL" \
-  --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \
+  --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi /usr/lib/tensoros/ggml/*.so; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \
   --customize-hook='rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/* "$1"/var/log/*' \
   "$SUITE" "$TAR" \
   "deb $MIRROR $SUITE main universe" \
@@ -151,7 +152,9 @@ for s in $STAGES; do
     kernel-stage) grep -q " ./usr/lib/modules/$KREL/modules.alias.bin$" "$listing" || die "Image has no module index for $KREL (depmod)"
                   grep -q '/r8169\.ko$' "$listing" || die "Image is missing the r8169 driver module" ;;
     nvidia-stage) grep -q 'libcuda.so.1' "$listing" || die "Image is missing libcuda" ;;
-    llama-stage)  grep -q ' ./usr/bin/llama-server$' "$listing" || die "Image is missing llama-server" ;;
+    llama-stage)  grep -q ' ./usr/bin/llama-server$' "$listing" || die "Image is missing llama-server"
+                  grep -q ' ./usr/lib/tensoros/ggml/libggml-cpu-x64\.so$' "$listing" || die "Image is missing the ggml CPU backends"
+                  grep -q ' ./usr/lib/tensoros/ggml/libggml-cuda\.so$' "$listing" || die "Image is missing the ggml CUDA backend" ;;
   esac
 done
 # A few base packages ship systemd unit files and libsystemd0; harmless, since

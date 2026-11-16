@@ -199,9 +199,16 @@ fi
 # --- Config ------------------------------------------------------------------
 if /usr/lib/tensoros/tensor-modeld >/tmp/modeld.log 2>&1; then
   . /run/tensoros/runtime.env
-  CONFIG_STATUS="OK: $MODEL_NAME (port $PORT, context $CONTEXT, LAN $ALLOW_LAN)"
+  CONFIG_STATUS="OK: $MODEL_NAME (port $PORT, context $CONTEXT, GPU_LAYERS $GPU_LAYERS, LAN $ALLOW_LAN)"
+  # GPU or CPU: same decision tensor-inferenced makes (tensor-compute).
+  if COMPUTE_ERR=$(/usr/lib/tensoros/tensor-compute); then
+    COMPUTE_STATUS=$(cat /run/tensoros/compute)
+  else
+    COMPUTE_STATUS="WILL NOT START: $COMPUTE_ERR"
+  fi
 else
   CONFIG_STATUS="ERROR: $(cat /run/tensoros/error 2>/dev/null)"
+  COMPUTE_STATUS="-"
 fi
 
 # --- Hardware summary + report ------------------------------------------------------
@@ -227,10 +234,6 @@ for d in /sys/bus/pci/devices/*; do
   esac
 done
 CPU_FLAGS=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
-case "$CPU_FLAGS" in
-  *" avx2 "*) ;;
-  *) not_used "CPU has no AVX2: this TensorOS build's inference engine needs it (support for older CPUs is planned)" ;;
-esac
 N_PCI=$(ls /sys/bus/pci/devices | wc -l)
 N_USB=$(ls /sys/bus/usb/devices | grep -v ':' | grep -vc '^usb')   # devices, not hubs' interfaces or root hubs
 DRIVERS=$(cut -d' ' -f1 /proc/modules | sort | tr '\n' ' ')
@@ -309,6 +312,12 @@ echo "  network         : ${T_NET}s  ($NET_STATUS)"
 echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
 echo "  OS image        : $OS_STATUS"
 echo "  config          : $CONFIG_STATUS"
+case "$COMPUTE_STATUS" in
+  CPU,*) # GPU_LAYERS=auto fell back to the CPU: make it impossible to miss.
+         echo "  compute         : >>> RUNNING ON CPU <<< ${COMPUTE_STATUS#CPU, }"
+         echo "                    (slower; set GPU_LAYERS=all in tensoros.conf to refuse instead)" ;;
+  *)     echo "  compute         : $COMPUTE_STATUS" ;;
+esac
 echo
 
 # --- Services ------------------------------------------------------------------
@@ -338,6 +347,23 @@ wait_for_api() {
   return 1
 }
 
+# What llama-server actually did: layers on the GPU (from its log, latest
+# start), and which CPU code variant it picked for this processor (the
+# libggml-cpu-<variant>.so mapped into the running process).
+compute_actual() {
+  local log=/run/tensoros/log/inferenced/current off cpu pid
+  off=$(grep -o 'offloaded [0-9]*/[0-9]* layers to GPU' "$log" 2>/dev/null | tail -1 | awk '{print $2}')
+  pid=$(pidof llama-server | awk '{print $1}')
+  [ -n "$pid" ] && cpu=$(grep -o 'libggml-cpu-[a-z0-9_]*\.so' "/proc/$pid/maps" 2>/dev/null | head -1 | sed 's/libggml-cpu-//; s/\.so//')
+  local c
+  c=$(cat /run/tensoros/compute 2>/dev/null)
+  case "$c" in
+    GPU*) echo "$c, ${off:-?} layers on the GPU${cpu:+, CPU code: $cpu}" ;;
+    *)    echo "$c${cpu:+, CPU code: $cpu}" ;;
+  esac
+  echo "$c | layers on GPU ${off:-0} | CPU variant ${cpu:-?}" > /run/tensoros/compute.actual
+}
+
 announce() {
   if wait_for_api 600; then
     echo
@@ -349,6 +375,7 @@ announce() {
       echo "  URL     : http://127.0.0.1:$PORT/v1 (this machine only)"
     fi
     echo "  Model   : $MODEL_NAME"
+    echo "  Compute : $(compute_actual)"
     if [ -f /run/tensoros/api_key_new ]; then
       echo "  API key : $(cat /run/tensoros/api_key)"
       echo "            (shown only on this first boot; saved in .tensoros/api_key on the USB)"
@@ -390,6 +417,14 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
         "http://127.0.0.1:$PORT/v1/chat/completions" 2>/dev/null \
         && grep -q '"choices"' /tmp/chat.json || smoke "chat completion failed"
       [ -s /tmp/chat.json ] && echo "SMOKE: chat reply: $(head -c 300 /tmp/chat.json)"
+      # Compute: say where it ran; llama.cpp must have picked a CPU variant at
+      # runtime (CPU feature detection: works on CPUs without AVX2 too).
+      echo "SMOKE: compute: $(compute_actual)"
+      grep -q 'CPU variant [a-z0-9_]*$' /run/tensoros/compute.actual && ! grep -q 'CPU variant ?$' /run/tensoros/compute.actual \
+        || smoke "llama-server did not load a CPU backend variant (runtime CPU detection)"
+      if [ ! -d /proc/driver/nvidia/gpus ] && [ "$GPU_LAYERS" = auto ] && ! grep -q '^CPU, because no GPU' /run/tensoros/compute; then
+        smoke "GPU_LAYERS=auto without a GPU did not report the CPU fallback"
+      fi
 
       # Acceptance #8: kill llama-server hard; runit must bring the API back.
       old_pid=$(pidof llama-server)

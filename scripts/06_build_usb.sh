@@ -13,17 +13,18 @@
 # Writing an actual USB drive happens from Windows: scripts/write_usb.ps1.
 #
 # Environment overrides:
-#   VERSION      default v0.2
+#   VERSION      default v0.3
 #   WITH_MODEL   1 = put $BUILD_DIR/models/$MODEL_FILE on the data partition (default 1)
 #   MODEL_FILE   default Qwen3-1.7B-Q8_0.gguf
-#   TEST_GPU_LAYERS  GPU_LAYERS for the QEMU test image (default 0: QEMU has no GPU)
+#   TEST_GPU_LAYERS  GPU_LAYERS for the QEMU test image (default auto: QEMU has no GPU,
+#                    so this exercises the CPU fallback; "all" must refuse to start)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 VERSION="${VERSION:-v0.3}"
 WITH_MODEL="${WITH_MODEL:-1}"
 MODEL_FILE="${MODEL_FILE:-Qwen3-1.7B-Q8_0.gguf}"
-TEST_GPU_LAYERS="${TEST_GPU_LAYERS:-0}"
+TEST_GPU_LAYERS="${TEST_GPU_LAYERS:-auto}"
 KERNEL="$BUILD_DIR/bzImage"
 INITRD="$BUILD_DIR/initramfs.cpio.gz"
 ROOTFS_IMG="$BUILD_DIR/rootfs.squashfs"
@@ -87,7 +88,7 @@ mkfs.vfat -F 32 -n TENSOROS "$mkfs_img" >/dev/null
 MTOOLS_SKIP_CHECK=1 mcopy -s -i "$mkfs_img" "$BOOTDIR"/* ::/
 
 # Test copy of the data dir via hard links (no extra disk space). The conf is
-# replaced, not edited in place, so the real one keeps GPU_LAYERS=all.
+# replaced, not edited in place, so the real one keeps the template default.
 test_data="$OUT/.data-test"
 rm -rf "$test_data"; cp -al "$DATADIR" "$test_data"
 rm "$test_data/tensoros.conf"

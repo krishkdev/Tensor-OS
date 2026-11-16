@@ -57,14 +57,19 @@ echo "tensor-modeld tests"
 
 # --- Valid configs ---
 expect_ok "minimal config" 'MODEL=models/good.gguf\n'
-grep -q "^HOST='0.0.0.0'$" "$T/run/runtime.env" && grep -q "^GPU_LAYERS='999'$" "$T/run/runtime.env" \
-  && ok "defaults: LAN on, all GPU layers" || bad "defaults"
+grep -q "^HOST='0.0.0.0'$" "$T/run/runtime.env" && grep -q "^GPU_LAYERS='auto'$" "$T/run/runtime.env" \
+  && ok "defaults: LAN on, GPU_LAYERS auto" || bad "defaults"
 expect_ok "Windows CRLF line endings" 'MODEL=models/good.gguf\r\nPORT=9000\r\n'
 grep -q "^PORT='9000'$" "$T/run/runtime.env" && ok "CRLF value parsed cleanly" || bad "CRLF value"
 expect_ok "comments, blanks, spaces, quotes" '# hi\n\n  MODEL = "models/good.gguf"  \nALLOW_LAN=false\n'
 grep -q "^HOST='127.0.0.1'$" "$T/run/runtime.env" && ok "ALLOW_LAN=false binds localhost" || bad "ALLOW_LAN=false"
 expect_ok "no trailing newline" 'MODEL=models/good.gguf'
 expect_ok "GPU_LAYERS number" 'MODEL=models/good.gguf\nGPU_LAYERS=20\n'
+grep -q "^GPU_LAYERS='20'$" "$T/run/runtime.env" && ok "GPU_LAYERS number passed through" || bad "GPU_LAYERS number"
+expect_ok "GPU_LAYERS all" 'MODEL=models/good.gguf\nGPU_LAYERS=all\n'
+grep -q "^GPU_LAYERS='all'$" "$T/run/runtime.env" && ok "GPU_LAYERS all passed through" || bad "GPU_LAYERS all"
+expect_ok "GPU_LAYERS auto" 'MODEL=models/good.gguf\nGPU_LAYERS=auto\n'
+expect_err "GPU_LAYERS too big" 'MODEL=models/good.gguf\nGPU_LAYERS=1000\n' 'GPU_LAYERS must be'
 
 # --- API key ---
 run_modeld 'MODEL=models/good.gguf\n'
@@ -109,6 +114,28 @@ expect_err "backticks in value" 'MODEL=models/good.gguf\nCONTEXT=`touch /tmp/ten
 expect_err "semicolon in key" 'MODEL=models/good.gguf\nPORT;touch /tmp/tensoros-pwned=1\n' 'unknown setting'
 run_modeld 'MODEL=models/good.gguf\nAPI_KEY=$(touch${IFS}/tmp/tensoros-pwned)\n'
 [[ ! -e /tmp/tensoros-pwned ]] && ok "no injected command ever ran" || { bad "INJECTION EXECUTED"; rm -f /tmp/tensoros-pwned; }
+
+# --- tensor-compute: GPU or CPU ---
+COMPUTE_SH="$REPO/rootfs_overlay/usr/lib/tensoros/tensor-compute"
+# run_compute <GPU_LAYERS> <gpu: yes|no> [force_cpu]  -> sets RC, OUT, NGL, COMPUTE
+run_compute() {
+  rm -rf "$T/run" "$T/gpus"; mkdir -p "$T/run" "$T/gpus"
+  printf "GPU_LAYERS='%s'\n" "$1" > "$T/run/runtime.env"
+  if [[ "$2" == yes ]]; then touch "$T/gpus/0000:01:00.0"; echo "NVIDIA GeForce RTX 5050, 8151 MiB" > "$T/run/gpu_status"
+  else echo "no NVIDIA GPU found" > "$T/run/gpu_status"; fi
+  [[ "${3:-}" == force_cpu ]] && touch "$T/run/force_cpu"
+  OUT=$(env -i PATH="$TOOL_PATH" TENSOROS_RUN_DIR="$T/run" TENSOROS_NVIDIA_GPUS="$T/gpus" "${SHELL_CMD[@]}" "$COMPUTE_SH" 2>&1); RC=$?
+  NGL=""; COMPUTE=""
+  [[ -f "$T/run/compute.env" ]] && eval "$(cat "$T/run/compute.env")"
+}
+run_compute auto no;  [[ $RC == 0 && $NGL == 0 && $COMPUTE == "CPU, because no GPU is usable: no NVIDIA GPU found" ]] && ok "auto without GPU -> CPU, says why" || bad "auto/no GPU ($NGL | $COMPUTE)"
+run_compute auto yes; [[ $RC == 0 && $NGL == auto && $COMPUTE == "GPU: NVIDIA GeForce RTX 5050"* ]] && ok "auto with GPU -> GPU (llama.cpp fits layers)" || bad "auto/GPU ($NGL | $COMPUTE)"
+run_compute all no;   [[ $RC == 1 && $OUT == *"GPU_LAYERS=auto"* && ! -f "$T/run/compute.env" ]] && ok "all without GPU -> refuses, suggests auto" || bad "all/no GPU"
+run_compute all yes;  [[ $RC == 0 && $NGL == all ]] && ok "all with GPU -> all layers" || bad "all/GPU ($NGL)"
+run_compute 20 no;    [[ $RC == 1 ]] && ok "N>0 without GPU -> refuses" || bad "20/no GPU"
+run_compute 20 yes;   [[ $RC == 0 && $NGL == 20 ]] && ok "N with GPU -> N layers" || bad "20/GPU ($NGL)"
+run_compute 0 yes;    [[ $RC == 0 && $NGL == 0 && $COMPUTE == CPU* ]] && ok "0 -> CPU even with a GPU" || bad "0/GPU ($NGL)"
+run_compute all yes force_cpu; [[ $RC == 0 && $NGL == 0 && $COMPUTE == "CPU (chosen in the boot menu)" ]] && ok "boot menu CPU only wins over all" || bad "force_cpu ($NGL)"
 
 echo
 echo "$pass passed, $fail failed"

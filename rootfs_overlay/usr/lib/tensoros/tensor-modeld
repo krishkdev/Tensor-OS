@@ -41,7 +41,7 @@ if [ ! -f "$CONF" ]; then
 fi
 
 # --- Parse -------------------------------------------------------------------
-CFG_MODEL=""; CFG_PORT=8080; CFG_CONTEXT=8192; CFG_GPU_LAYERS=all; CFG_ALLOW_LAN=true; CFG_API_KEY=""
+CFG_MODEL=""; CFG_PORT=8080; CFG_CONTEXT=8192; CFG_GPU_LAYERS=auto; CFG_ALLOW_LAN=true; CFG_API_KEY=""
 seen=" "
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
@@ -75,9 +75,12 @@ MODEL_PATH="$DATA/$CFG_MODEL"
 in_range "$CFG_PORT" 1 65535      || err "PORT must be a number from 1 to 65535. Got: $CFG_PORT"
 in_range "$CFG_CONTEXT" 256 262144 || err "CONTEXT must be a number from 256 to 262144. Got: $CFG_CONTEXT"
 
+# auto: GPU if usable (as many layers as fit), else CPU, announced.
+# all:  GPU required, refuse to start without one. N: N layers on the GPU, 0 = CPU.
+# tensor-inferenced turns this into llama-server's --n-gpu-layers.
 case "$CFG_GPU_LAYERS" in
-  all) GPU_LAYERS=999 ;;
-  *) in_range "$CFG_GPU_LAYERS" 0 999 || err "GPU_LAYERS must be 'all' or a number from 0 to 999. Got: $CFG_GPU_LAYERS"
+  auto|all) GPU_LAYERS=$CFG_GPU_LAYERS ;;
+  *) in_range "$CFG_GPU_LAYERS" 0 999 || err "GPU_LAYERS must be 'auto', 'all' or a number from 0 to 999. Got: $CFG_GPU_LAYERS"
      GPU_LAYERS=$CFG_GPU_LAYERS ;;
 esac
 

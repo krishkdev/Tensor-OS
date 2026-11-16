@@ -16,14 +16,14 @@
 #
 # Environment overrides:
 #   NVIDIA_VERSION   driver version (default 620.70.06)
-#   NVIDIA_FW        firmware files to ship (default "gsp_ga10x.bin ucodes_ga10x.bin":
-#                    Ampere and newer incl. Blackwell; add the *_tu10x.bin pair for Turing).
+#   NVIDIA_FW        firmware files to ship (default: the *_tu10x.bin pair for RTX 20 /
+#                    Turing and the *_ga10x.bin pair for Ampere and newer incl. Blackwell).
 #                    Check with: modinfo -F firmware nvidia.ko
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 NVIDIA_VERSION="${NVIDIA_VERSION:-620.70.06}"
-NVIDIA_FW="${NVIDIA_FW:-gsp_ga10x.bin ucodes_ga10x.bin}"
+NVIDIA_FW="${NVIDIA_FW:-gsp_tu10x.bin ucodes_tu10x.bin gsp_ga10x.bin ucodes_ga10x.bin}"
 RUN_NAME="NVIDIA-Linux-x86_64-${NVIDIA_VERSION}.run"
 URL="https://download.nvidia.com/XFree86/Linux-x86_64/${NVIDIA_VERSION}/${RUN_NAME}"
 

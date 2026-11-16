@@ -19,6 +19,7 @@
 #   QEMU_MEM (default 1G; 6G with --usb, to fit the model), QEMU_CPUS (default 2; 4 with --usb),
 #   KERNEL_APPEND (extra cmdline, direct boot only), HOST_PORT (default 8080 -> guest 8080),
 #   SMOKE_TIMEOUT (default 120s; 900s with --usb), VERSION (default v0.1, picks the ISO)
+#   QEMU_CPU (default host; e.g. Westmere = no AVX, to test old CPUs)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -80,7 +81,9 @@ TIMEOUT="${SMOKE_TIMEOUT:-$TIMEOUT_DEFAULT}"
 APPEND="console=ttyS0 panic=-1 ${KERNEL_APPEND:-}"
 ACCEL=()
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-  ACCEL=(-enable-kvm -cpu host)
+  # QEMU_CPU picks an older CPU model to test CPUs without AVX2/AVX, e.g.
+  # QEMU_CPU=Westmere (SSE4.2, no AVX) or QEMU_CPU=SandyBridge (AVX, no AVX2).
+  ACCEL=(-enable-kvm -cpu "${QEMU_CPU:-host}")
 else
   warn "KVM unavailable; using software emulation (slow, boot timings not representative)"
 fi

@@ -1,0 +1,52 @@
+#!/bin/sh
+# tensor-compute: decide where the model runs (GPU or CPU), from GPU_LAYERS in
+# tensoros.conf (validated by tensor-modeld) and what the boot found.
+#
+#   GPU_LAYERS=auto  GPU if one is usable (llama.cpp fits as many layers as the
+#                    GPU memory holds), otherwise the CPU, said loudly
+#   GPU_LAYERS=all   GPU required: refuse to start without one
+#   GPU_LAYERS=N     N layers on the GPU (0 = CPU only); N > 0 requires a GPU
+#   boot menu "CPU only" (/run/tensoros/force_cpu) always wins
+#
+# Writes $RUN/compute.env (NGL = value for llama-server --n-gpu-layers,
+# COMPUTE = one-line description for the banner, status and logs) and $RUN/compute
+# (the description alone). Exits 1 with the reason on stdout if it can't run.
+# Used by /init (banner) and tensor-inferenced (the actual start), so both agree.
+
+RUN=${TENSOROS_RUN_DIR:-/run/tensoros}
+NVIDIA_GPUS=${TENSOROS_NVIDIA_GPUS:-/proc/driver/nvidia/gpus}   # test override
+
+[ -f "$RUN/runtime.env" ] || { echo "configuration not validated"; exit 1; }
+. "$RUN/runtime.env"
+
+# A GPU is usable only if the NVIDIA kernel driver has initialized one. Don't go
+# by /dev/nvidia* files: nvidia-smi creates those itself even when no driver is
+# loaded, which made an unsupported GPU look usable.
+gpu_usable() {
+  for g in "$NVIDIA_GPUS"/*; do [ -e "$g" ] && return 0; done
+  return 1
+}
+GPU_STATUS=$(cat "$RUN/gpu_status" 2>/dev/null || echo "NVIDIA driver not loaded")
+
+if [ -f "$RUN/force_cpu" ]; then
+  NGL=0; COMPUTE="CPU (chosen in the boot menu)"
+elif gpu_usable; then
+  case "$GPU_LAYERS" in
+    0)    NGL=0; COMPUTE="CPU (GPU_LAYERS=0 in tensoros.conf; GPU available: $GPU_STATUS)" ;;
+    auto) NGL=auto; COMPUTE="GPU: $GPU_STATUS" ;;
+    *)    NGL=$GPU_LAYERS; COMPUTE="GPU: $GPU_STATUS (GPU_LAYERS=$GPU_LAYERS)" ;;
+  esac
+else
+  case "$GPU_LAYERS" in
+    auto) NGL=0; COMPUTE="CPU, because no GPU is usable: $GPU_STATUS" ;;
+    0)    NGL=0; COMPUTE="CPU (GPU_LAYERS=0 in tensoros.conf)" ;;
+    *)    echo "No usable NVIDIA GPU ($GPU_STATUS), and tensoros.conf requires one (GPU_LAYERS=$GPU_LAYERS). Set GPU_LAYERS=auto to fall back to the CPU, or choose 'CPU only' in the boot menu."
+          rm -f "$RUN/compute.env" "$RUN/compute"
+          exit 1 ;;
+  esac
+fi
+
+# Values are from a fixed set or validated numbers; COMPUTE is quoted safely
+# (single quotes inside it are replaced).
+printf "NGL='%s'\nCOMPUTE='%s'\n" "$NGL" "$(printf '%s' "$COMPUTE" | tr "'" '"')" > "$RUN/compute.env"
+printf '%s\n' "$COMPUTE" > "$RUN/compute"
