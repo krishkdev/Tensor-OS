@@ -37,3 +37,6 @@ wpasupplicant
 wireless-regdb
 iw
 hostapd
+# Developer tools: SSH server (key login only) and JSON for the tensor command.
+dropbear-bin
+jq

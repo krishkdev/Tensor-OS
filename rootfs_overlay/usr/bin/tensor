@@ -1,0 +1,220 @@
+#!/bin/sh
+# tensor: operate a TensorOS machine (on its console, or over SSH).
+#
+#   tensor status              what's running: API, model, GPU/CPU, network, memory
+#   tensor logs [-f] [events]  inference server log (-f: follow), or the event log
+#   tensor models              models on the USB drive
+#   tensor pull <repo> <file> [--sha256 HEX]
+#                              download a .gguf from Hugging Face into models/,
+#                              verified against the checksum Hugging Face publishes
+#   tensor use <models/x.gguf> switch to that model (edits tensoros.conf, restarts)
+#   tensor config              edit tensoros.conf, check it, offer to apply it
+#   tensor config check        check tensoros.conf without applying it
+#   tensor restart             re-read tensoros.conf and restart the inference server
+#   tensor chat                chat with the model on this console
+#   tensor key                 show the API key
+#
+# Network and Wi-Fi settings apply on the next boot.
+
+RUN=/run/tensoros
+DATA=/data
+CONF=$DATA/tensoros.conf
+
+die() { echo "tensor: $*" >&2; exit 1; }
+need_data() { mountpoint -q "$DATA" || die "the USB data partition (TENSOR_DATA) is not mounted"; }
+env_get() { [ -f "$RUN/runtime.env" ] && sed -n "s/^$1='\\(.*\\)'\$/\\1/p" "$RUN/runtime.env"; }
+api_port() { p=$(env_get PORT); echo "${p:-8080}"; }
+
+api_state() {   # ready | loading | down
+  code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$(api_port)/health" 2>/dev/null)
+  case "$code" in 200) echo ready ;; 503) echo loading ;; *) echo down ;; esac
+}
+
+cmd_status() {
+  up=$(cut -d. -f1 /proc/uptime)
+  printf '%s | kernel %s | up %dh %02dm\n' "$(cat /etc/tensoros-release)" "$(uname -r)" $((up / 3600)) $((up % 3600 / 60))
+  ip=$(cat "$RUN/lan_ip" 2>/dev/null)
+  case "$(api_state)" in
+    ready)
+      if [ "$(env_get ALLOW_LAN)" = true ] && [ -n "$ip" ]; then url="http://$ip:$(api_port)/v1"; else url="http://127.0.0.1:$(api_port)/v1"; fi
+      echo "API       : ready at $url" ;;
+    loading) echo "API       : loading the model" ;;
+    *)
+      if [ -f "$RUN/inferenced.error" ]; then echo "API       : NOT RUNNING: $(cat "$RUN/inferenced.error")"
+      elif [ ! -f "$RUN/config.ok" ]; then echo "API       : NOT RUNNING: config error: $(cat "$RUN/error" 2>/dev/null)"
+      else echo "API       : starting (see: tensor logs)"; fi ;;
+  esac
+  m=$(env_get MODEL_PATH)
+  [ -n "$m" ] && echo "Model     : $(env_get MODEL_NAME) ($(du -h "$m" 2>/dev/null | cut -f1))"
+  echo "Compute   : $(cat "$RUN/compute.actual" 2>/dev/null || cat "$RUN/compute" 2>/dev/null || echo '-')"
+  echo "GPU       : $(cat "$RUN/gpu_status" 2>/dev/null)"
+  if [ -d /proc/driver/nvidia/gpus ] && command -v nvidia-smi >/dev/null; then
+    echo "VRAM      : $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | head -1 | sed 's/, / used of /')"
+  fi
+  echo "Network   : $(cat "$RUN/net_status" 2>/dev/null)"
+  echo "RAM       : $(free -m | awk '/^Mem:/ {print $3 " MB used, " $7 " MB available of " $2 " MB"}')"
+  mountpoint -q "$DATA" && echo "USB data  : $(df -h "$DATA" | awk 'NR==2 {print $4 " free of " $2}')"
+  echo "SSH       : $(cat "$RUN/ssh_status" 2>/dev/null || echo off)"
+  echo "Hardware  : $(cat "$RUN/hw_status" 2>/dev/null)"
+}
+
+cmd_logs() {
+  log=$RUN/log/inferenced/current
+  case "$1" in
+    -f) exec tail -n 30 -f "$log" ;;
+    events) need_data; exec tail -n 50 "$DATA/.tensoros/events.log" ;;
+    '') exec tail -n 50 "$log" ;;
+    *) die "usage: tensor logs [-f] [events]" ;;
+  esac
+}
+
+cmd_models() {
+  need_data
+  cur=$(env_get MODEL_PATH)
+  found=0
+  for f in "$DATA"/models/*.gguf "$DATA"/models/*/*.gguf; do
+    [ -f "$f" ] || continue
+    found=1
+    mark="  "; [ "$f" = "$cur" ] && mark="* "
+    printf '%s%-60s %s\n' "$mark" "${f#$DATA/}" "$(du -h "$f" | cut -f1)"
+  done
+  [ "$found" = 1 ] || echo "No models yet. Download one with: tensor pull <hugging-face-repo> <file.gguf>"
+  echo "USB free: $(df -h "$DATA" | awk 'NR==2 {print $4}')"
+}
+
+# Validate without touching the running system: tensor-modeld into a scratch dir.
+config_check() {
+  need_data
+  tmp=$(mktemp -d)
+  if TENSOROS_RUN_DIR=$tmp /usr/lib/tensoros/tensor-modeld >/dev/null 2>&1; then
+    echo "tensoros.conf is valid: $(sed -n "s/^MODEL_NAME='\\(.*\\)'\$/\\1/p" "$tmp/runtime.env")"; rc=0
+  else
+    echo "tensoros.conf has an error: $(cat "$tmp/error" 2>/dev/null)"; rc=1
+  fi
+  rm -rf "$tmp"
+  return $rc
+}
+
+cmd_restart() {
+  config_check || die "not restarting; fix tensoros.conf first (tensor config)"
+  /usr/lib/tensoros/tensor-modeld >/dev/null 2>&1 || die "$(cat "$RUN/error" 2>/dev/null)"
+  why=$(/usr/lib/tensoros/tensor-compute) || echo "warning: $why"
+  rm -f "$RUN/inferenced.error" "$RUN/inferenced.last_error" "$RUN/compute.actual"
+  sv restart /run/service/tensor-inferenced >/dev/null
+  echo "Inference server restarting with $(env_get MODEL_NAME) on $(cat "$RUN/compute" 2>/dev/null). Watch it with: tensor status"
+  echo "(Network and Wi-Fi changes apply on the next boot.)"
+}
+
+cmd_config() {
+  case "$1" in
+    check) config_check; exit ;;
+    '') ;;
+    *) die "usage: tensor config [check]" ;;
+  esac
+  need_data
+  ${EDITOR:-nano} "$CONF"
+  if config_check; then
+    printf 'Apply it now (restarts the inference server)? [y/N] '
+    read -r a
+    case "$a" in y|Y|yes) cmd_restart ;; *) echo "Not applied. Run 'tensor restart' or reboot later." ;; esac
+  fi
+}
+
+cmd_use() {
+  need_data
+  m=${1#$DATA/}
+  case "$m" in models/*.gguf) ;; *) die "usage: tensor use models/<file>.gguf (see: tensor models)" ;; esac
+  [ -f "$DATA/$m" ] || die "$m is not on the USB drive (see: tensor models)"
+  cp "$CONF" "$CONF.bak"
+  if grep -q '^[[:space:]]*MODEL[[:space:]]*=' "$CONF"; then
+    sed -i "s|^[[:space:]]*MODEL[[:space:]]*=.*|MODEL=$m|" "$CONF"
+  else
+    printf '\nMODEL=%s\n' "$m" >> "$CONF"
+  fi
+  sync
+  if config_check >/dev/null; then
+    rm -f "$CONF.bak"; echo "tensoros.conf: MODEL=$m"; cmd_restart
+  else
+    mv "$CONF.bak" "$CONF"; sync; die "that model doesn't pass the config check; tensoros.conf left unchanged"
+  fi
+}
+
+cmd_pull() {
+  need_data
+  repo=$1; file=$2; want=""
+  [ "$3" = --sha256 ] && want=$4
+  case "$repo" in */*) ;; *) die "usage: tensor pull <owner/repo> <file.gguf> [--sha256 HEX]  e.g. tensor pull Qwen/Qwen3-8B-GGUF Qwen3-8B-Q4_K_M.gguf" ;; esac
+  printf '%s %s' "$repo" "$file" | grep -qE '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+ [A-Za-z0-9._/-]+\.gguf$' || die "unexpected characters in repo or file name"
+  case "$file" in *..*) die "bad file name" ;; esac
+  dest="$DATA/models/$(basename "$file")"
+  [ -e "$dest" ] && die "$(basename "$file") is already in models/ (delete it first to re-download)"
+
+  # Hugging Face publishes the SHA-256 of every large (LFS) file.
+  tree="https://huggingface.co/api/models/$repo/tree/main"
+  dir=$(dirname "$file"); [ "$dir" = . ] || tree="$tree/$dir"
+  meta=$(curl -sfL -m 30 "$tree") || die "can't reach Hugging Face or no such repo: $repo"
+  info=$(printf '%s' "$meta" | jq -c --arg p "$file" '.[] | select(.path == $p) | {size, sha: .lfs.oid}')
+  [ -n "$info" ] || die "$file not found in $repo"
+  size=$(printf '%s' "$info" | jq -r .size)
+  sha=$(printf '%s' "$info" | jq -r '.sha // empty')
+  [ -n "$want" ] && sha=$want
+  [ -n "$sha" ] || die "Hugging Face gives no checksum for $file; pass one with --sha256"
+  free=$(df -B1 "$DATA" | awk 'NR==2 {print $4}')
+  [ "$free" -gt $((size + 50000000)) ] || die "not enough space on the USB: need $((size / 1000000)) MB, $((free / 1000000)) MB free"
+
+  echo "Downloading $file ($((size / 1000000)) MB) from $repo"
+  part="$dest.partial"
+  curl -fL --retry 3 -C - -o "$part" "https://huggingface.co/$repo/resolve/main/$file" || die "download failed (run the same command again to resume)"
+  echo "Verifying SHA-256"
+  got=$(sha256sum "$part" | cut -d' ' -f1)
+  if [ "$got" != "$sha" ]; then
+    rm -f "$part"
+    die "checksum mismatch (expected $sha, got $got); the file was deleted"
+  fi
+  mv "$part" "$dest" && sync
+  echo "Saved models/$(basename "$file") (checksum OK). Use it with: tensor use models/$(basename "$file")"
+}
+
+cmd_chat() {
+  [ "$(api_state)" = ready ] || die "the API isn't ready (see: tensor status)"
+  key=$(cat "$RUN/api_key")
+  url="http://127.0.0.1:$(api_port)/v1/chat/completions"
+  msgs='[]'
+  echo "Chat with $(env_get MODEL_NAME). Type /reset to start over, /exit (or Ctrl-D) to quit."
+  while printf '\nyou> ' && IFS= read -r line; do
+    case "$line" in /exit|/quit) break ;; /reset) msgs='[]'; echo "(new conversation)"; continue ;; '') continue ;; esac
+    msgs=$(printf '%s' "$msgs" | jq -c --arg c "$line" '. + [{role: "user", content: $c}]')
+    printf '...'
+    resp=$(jq -nc --argjson m "$msgs" '{messages: $m}' \
+      | curl -s -m 600 -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d @- "$url")
+    answer=$(printf '%s' "$resp" | jq -r '.choices[0].message.content // empty' 2>/dev/null)
+    printf '\r'
+    if [ -z "$answer" ]; then
+      echo "error: $(printf '%s' "$resp" | jq -r '.error.message // "no answer"' 2>/dev/null)"
+      msgs=$(printf '%s' "$msgs" | jq -c '.[:-1]')
+      continue
+    fi
+    printf 'ai>  %s\n' "$answer"
+    msgs=$(printf '%s' "$msgs" | jq -c --arg c "$answer" '. + [{role: "assistant", content: $c}]')
+  done
+  echo
+}
+
+cmd_key() {
+  [ -f "$RUN/api_key" ] || die "no API key yet (config error? see: tensor status)"
+  cat "$RUN/api_key"; echo
+}
+
+case "$1" in
+  status|'') cmd_status ;;
+  logs)    shift; cmd_logs "$@" ;;
+  models)  cmd_models ;;
+  pull)    shift; cmd_pull "$@" ;;
+  use)     shift; cmd_use "$@" ;;
+  config)  shift; cmd_config "$@" ;;
+  restart) cmd_restart ;;
+  chat)    cmd_chat ;;
+  key)     cmd_key ;;
+  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$1' (see: tensor help)" ;;
+esac

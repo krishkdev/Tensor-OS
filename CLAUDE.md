@@ -181,7 +181,15 @@ Goal: boots on any modern 64-bit PC, uses the best AI hardware it finds, reports
 6. **AMD and Intel GPUs via llama.cpp's Vulkan backend** (kernel graphics drivers + Mesa). May slip to Phase 4.
 Later, only if users ask: older NVIDIA (GTX 10, MX) via NVIDIA's closed driver.
 
-Developer usability (alongside the above, mostly from Ubuntu packages):
+Developer usability (alongside the above, mostly from Ubuntu packages). ✅ Built and passing QEMU (2026-11-16):
+* SSH: `dropbear` under runit (`/etc/sv/tensor-sshd`). It is on only when `ssh/authorized_keys` on the data partition has a key. Key login only (`-s -g`); the host key is kept in `.tensoros/ssh/`; port forwarding works as an encrypted API tunnel.
+* The `tensor` command: `status`, `logs`, `models`, `pull` (checks the SHA-256 Hugging Face publishes and deletes the file on a mismatch), `use`, `config [check]`, `restart`, `chat`, `key`.
+* `nano`, `curl`, `jq`.
+* `docs/quickstart.md`.
+* The self-test logs in over SSH with a throwaway test key (only on the test image), runs `tensor status` and `tensor chat`, checks that a wrong SSH key is refused, and pulls a small GGUF, refusing a wrong checksum.
+* Not yet: Qwen3 8B as the default test model.
+
+Original list:
 * `curl` (built with HTTPS support).
 * SSH access (small server such as `dropbear`), using a public key the user puts on the data partition. Never password login.
 * A `tensor` command: `tensor status` (GPU, model, API, memory, uptime), `tensor logs`, `tensor pull <model>` (download from Hugging Face with checksum verification), `tensor chat` (chat on the console), `tensor config` (edit + validate).

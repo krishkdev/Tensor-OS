@@ -174,6 +174,19 @@ if [ -n "$DATA_DEV" ]; then
 fi
 T_DATA=$(now)
 
+# SSH: on only if the user put a public key on the USB (ssh/authorized_keys).
+SSH_STATUS="off (to turn it on, put your public key in ssh/authorized_keys on the USB data partition)"
+if mountpoint -q /data; then
+  if [ ! -d /data/ssh ]; then
+    mkdir -p /data/ssh
+    printf '%s\r\n' "Put your SSH public key (e.g. the contents of id_ed25519.pub) in a file" \
+      "named authorized_keys in this folder, one key per line, then reboot." \
+      "Then: ssh root@<TensorOS IP>. Password login is disabled." > /data/ssh/README.txt
+  fi
+  N_KEYS=$(tr -d '\r' < /data/ssh/authorized_keys 2>/dev/null | grep -cE '^(ssh-|ecdsa-|sk-)')
+  [ "${N_KEYS:-0}" -gt 0 ] && SSH_ON=1
+fi
+
 # --- OS image (mounted by stage 1) ---------------------------------------------
 # stage1.info: "stage1 <start> <end> <device> <image path>"
 if [ -f /tensoros/stage1.info ] && mountpoint -q /tensoros/lower; then
@@ -300,6 +313,16 @@ if ! has_opt tensoros.nonet=1; then
 fi
 T_NET=$(now)
 LAN_IP=$(addr_of "$NET_IF" | cut -d/ -f1)
+echo "$NET_STATUS" > /run/tensoros/net_status
+echo "$LAN_IP" > /run/tensoros/lan_ip
+if [ -n "$SSH_ON" ]; then
+  if [ "$ALLOW_LAN" = false ]; then
+    SSH_STATUS="on, $N_KEYS key(s), this machine only (ALLOW_LAN=false)"
+  else
+    SSH_STATUS="on, $N_KEYS key(s): ssh root@${LAN_IP:-<ip>}"
+  fi
+fi
+echo "$SSH_STATUS" > /run/tensoros/ssh_status
 
 # --- Hardware summary + report ------------------------------------------------------
 # What we found, what we use, and what we can't use yet. The full report goes to
@@ -328,6 +351,7 @@ N_PCI=$(ls /sys/bus/pci/devices | wc -l)
 N_USB=$(ls /sys/bus/usb/devices | grep -v ':' | grep -vc '^usb')   # devices, not hubs' interfaces or root hubs
 DRIVERS=$(cut -d' ' -f1 /proc/modules | sort | tr '\n' ' ')
 HW_STATUS="$N_PCI PCI + $N_USB USB devices; drivers loaded: ${DRIVERS:-none}"
+echo "$HW_STATUS" > /run/tensoros/hw_status
 
 write_hw_report() {
   local f=/run/tensoros/hardware.txt
@@ -402,6 +426,7 @@ echo "  network         : ${T_NET}s  ($NET_STATUS)"
 echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
 echo "  OS image        : $OS_STATUS"
 echo "  config          : $CONFIG_STATUS"
+echo "  SSH             : $SSH_STATUS"
 case "$COMPUTE_STATUS" in
   CPU,*) # GPU_LAYERS=auto fell back to the CPU: make it impossible to miss.
          echo "  compute         : >>> RUNNING ON CPU <<< ${COMPUTE_STATUS#CPU, }"
@@ -420,6 +445,7 @@ echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null
 # even when the root filesystem becomes read-only later.
 mkdir -p /run/service
 cp -a /etc/sv/tensor-inferenced /run/service/
+[ -n "$SSH_ON" ] && cp -a /etc/sv/tensor-sshd /run/service/
 runsvdir -P /run/service >/dev/null 2>&1 &
 
 # Report when the API answers. /health needs no key; 200 = model loaded.
@@ -580,6 +606,49 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
     # Acceptance #9 (compared across two boots by the caller): same key, same source.
     if [ -f /run/tensoros/api_key ]; then
       echo "SMOKE: api key fingerprint: $(sha256sum /run/tensoros/api_key | cut -c1-16) (from $KEY_SOURCE)"
+    fi
+    # Developer tools. SSH: log in with the test image's key (its public half is in
+    # ssh/authorized_keys on the test data partition) and run `tensor status` over it.
+    if [ -n "$SSH_ON" ] && [ -f /data/.tensoros-test/ssh_key ]; then
+      dropbearconvert openssh dropbear /data/.tensoros-test/ssh_key /tmp/ssh_key >/dev/null 2>&1
+      t=0; out=""
+      while [ "$t" -lt 10 ]; do
+        out=$(dbclient -y -i /tmp/ssh_key root@127.0.0.1 tensor status 2>/tmp/ssh.err) && break
+        sleep 1; t=$((t + 1))
+      done
+      if echo "$out" | grep -q '^API       : ready'; then
+        echo "SMOKE: SSH key login + tensor status OK"
+        echo "$out" | sed 's/^/SMOKE:   | /'
+      else
+        smoke "SSH login or tensor status failed: $(tail -n 2 /tmp/ssh.err) $out"
+      fi
+      # Without the key there must be no way in (no password logins).
+      dropbearkey -t ed25519 -f /tmp/other_key >/dev/null 2>&1
+      dbclient -y -i /tmp/other_key root@127.0.0.1 true </dev/null >/dev/null 2>&1 \
+        && smoke "SSH accepted a key that is not in authorized_keys"
+    else
+      smoke "SSH is not enabled in the test image (ssh/authorized_keys)"
+    fi
+    reply=$(printf 'Say hi in one word. /no_think\n/exit\n' | tensor chat 2>&1)
+    # (The "..." placeholder is overwritten with \r, so the answer isn't at a line start.)
+    reply=$(printf '%s' "$reply" | tr '\r' '\n')
+    echo "$reply" | grep -q '^ai> ' && echo "SMOKE: tensor chat OK: $(echo "$reply" | grep '^ai> ' | head -1 | cut -c1-80)" \
+      || smoke "tensor chat failed: $(echo "$reply" | tail -n 3)"
+    # tensor pull needs the internet: a wrong checksum must be refused and the
+    # file deleted; the published checksum must verify.
+    if curl -s -o /dev/null -m 10 https://huggingface.co/; then
+      F=tinyllamas/stories15M-be.Q4_0.gguf
+      tensor pull ggml-org/models "$F" --sha256 0000000000000000000000000000000000000000000000000000000000000000 >/tmp/pull1.log 2>&1 \
+        && smoke "tensor pull accepted a wrong checksum"
+      ls /data/models/stories15M-be.Q4_0.gguf* >/dev/null 2>&1 && smoke "tensor pull left a file behind after a checksum mismatch"
+      if tensor pull ggml-org/models "$F" >/tmp/pull2.log 2>&1 && [ -f /data/models/stories15M-be.Q4_0.gguf ]; then
+        echo "SMOKE: tensor pull OK (download verified against Hugging Face's SHA-256; wrong checksum refused)"
+      else
+        smoke "tensor pull failed: $(tail -n 2 /tmp/pull2.log)"
+      fi
+      rm -f /data/models/stories15M-be.Q4_0.gguf
+    else
+      echo "SMOKE: tensor pull skipped (no internet in this VM)"
     fi
     echo "SMOKE: RAM after boot: $(free -m | awk '/Mem:/{print $3" MB used, "$7" MB available"}')"
   fi

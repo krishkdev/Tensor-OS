@@ -88,7 +88,7 @@ done
 # The repo may have been edited on Windows: strip CRLFs from overlay files (all
 # text) and set execute bits explicitly (NTFS doesn't keep them).
 (cd "$OVERLAY" && find . -type f ! -name '.gitkeep') | while read -r f; do sed -i 's/\r$//' "$STAGE/$f"; done
-chmod 0755 "$STAGE/init" "$STAGE/usr/share/udhcpc/default.script" "$STAGE"/usr/lib/tensoros/tensor-*
+chmod 0755 "$STAGE/init" "$STAGE/usr/share/udhcpc/default.script" "$STAGE"/usr/lib/tensoros/tensor-* "$STAGE/usr/bin/tensor"
 find "$STAGE/etc/sv" -type f \( -name run -o -name finish \) -exec chmod 0755 {} +
 # Static BusyBox for the few things Ubuntu has no package for in our setup:
 # cttyhack (console job control) and poweroff/reboot without an init system.
@@ -142,7 +142,8 @@ NEEDED_CMDS="sh bash mount umount mountpoint awk sed grep cut tr head od cat cp 
   date sleep basename df free pidof kill dmesg findfs blkid mknod insmod hostname ip udhcpc
   wget curl sha256sum runsvdir runsv sv svlogd setsid poweroff reboot
   modprobe lspci lsusb xargs sort
-  wpa_supplicant wpa_cli iw hostapd"
+  wpa_supplicant wpa_cli iw hostapd
+  dropbear dbclient dropbearkey dropbearconvert jq nano tensor"
 missing_cmds=""
 for c in $NEEDED_CMDS; do
   grep -Eq " \./usr/(s?bin)/$c( |$)" "$listing" || missing_cmds="$missing_cmds $c"

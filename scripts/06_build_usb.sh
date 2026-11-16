@@ -99,6 +99,17 @@ sed -e "s|^GPU_LAYERS=.*|GPU_LAYERS=$TEST_GPU_LAYERS|" \
     -e "s|^WIFI_PASSWORD=.*|WIFI_PASSWORD=tensoros-test-pass|" \
     "$DATADIR/tensoros.conf" > "$test_data/tensoros.conf"
 grep -q "^WIFI_SSID=TensorOS-Test$" "$test_data/tensoros.conf" || die "test config has no WIFI_SSID line (template changed?)"
+# SSH self-test: a throwaway key pair (made once, kept in $BUILD_DIR). Its public
+# half enables SSH; the private half is ONLY on this test image, so the VM's
+# self-test can log in to itself. Real drives never get either.
+TEST_KEY="$BUILD_DIR/test-ssh/id_ed25519"
+if [[ ! -f "$TEST_KEY" ]]; then
+  mkdir -p "$(dirname "$TEST_KEY")"
+  ssh-keygen -q -t ed25519 -N '' -C tensoros-selftest -f "$TEST_KEY"
+fi
+mkdir -p "$test_data/ssh" "$test_data/.tensoros-test"
+cp "$TEST_KEY.pub" "$test_data/ssh/authorized_keys"
+cp "$TEST_KEY" "$test_data/.tensoros-test/ssh_key"
 mke2fs -q -t ext4 -L TENSOR_DATA -d "$test_data" "$data_img" "${data_mb}M"
 rm -rf "$test_data"
 

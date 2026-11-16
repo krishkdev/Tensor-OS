@@ -1,0 +1,4 @@
+#!/bin/sh
+mkdir -p /run/tensoros/log/sshd
+cp /etc/sv/tensor-sshd/log/config /run/tensoros/log/sshd/config
+exec svlogd -tt /run/tensoros/log/sshd

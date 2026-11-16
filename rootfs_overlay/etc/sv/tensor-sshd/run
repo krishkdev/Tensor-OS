@@ -1,0 +1,31 @@
+#!/bin/sh
+# SSH access (dropbear), key login only. /init enables this service only when
+# ssh/authorized_keys on the USB data partition holds at least one key.
+#   * no passwords at all (-s), so there's nothing to guess
+#   * the host key is generated on first use and kept on the USB
+#     (.tensoros/ssh/), so its fingerprint stays the same across reboots
+#   * port forwarding stays on: `ssh -L 8080:127.0.0.1:8080 root@<ip>` gives an
+#     encrypted tunnel to the API (the API itself is plain HTTP)
+exec 2>&1
+KEYS=/data/ssh/authorized_keys
+STATE=/data/.tensoros/ssh
+HOSTKEY=$STATE/dropbear_ed25519_host_key
+
+[ -s "$KEYS" ] || { echo "tensor-sshd: no keys in $KEYS"; sleep 300; exit 1; }
+# Windows editors add CRLF and sometimes a BOM; dropbear wants plain lines.
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+sed -e 's/\r$//' -e '1s/^\xEF\xBB\xBF//' "$KEYS" > /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+
+mkdir -p "$STATE"
+if [ ! -s "$HOSTKEY" ]; then
+  dropbearkey -t ed25519 -f "$HOSTKEY.tmp" >/dev/null && mv "$HOSTKEY.tmp" "$HOSTKEY" && sync
+fi
+# exFAT has no file permissions: use a private copy in RAM.
+install -m 600 "$HOSTKEY" /run/tensoros/ssh_host_key
+
+ADDR=""
+[ -f /run/tensoros/runtime.env ] && . /run/tensoros/runtime.env
+[ "$ALLOW_LAN" = false ] && ADDR="127.0.0.1:"
+exec dropbear -F -E -s -g -r /run/tensoros/ssh_host_key -p "${ADDR}22"
