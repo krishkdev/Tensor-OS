@@ -7,7 +7,7 @@
 #   -> runit supervisor (tensor-inferenced = llama-server) -> debug shell
 #
 # Kernel command-line options:
-#   tensoros.smoke=1    base self-test (network, glibc), then power off
+#   tensoros.smoke=1    base self-test (network, OS image), then power off
 #   tensoros.smoke=api  full self-test: also data partition, config, API auth
 #   tensoros.nonet=1    skip DHCP
 #   tensoros.nogpu=1    don't load the NVIDIA driver
@@ -143,7 +143,7 @@ if [ -n "$DATA_DEV" ]; then
   # exFAT is the standard (editable from Windows/macOS); ext4 also works
   # (Linux users, and the QEMU/VirtualBox test image). Detect the type first,
   # so the kernel doesn't log errors from trying the wrong filesystem.
-  DATA_FS=$(blkid "$DATA_DEV" 2>/dev/null | sed -n 's/.* TYPE="\([^"]*\)".*/\1/p')
+  DATA_FS=$(blkid -o value -s TYPE "$DATA_DEV" 2>/dev/null)
   case "$DATA_FS" in
     exfat|ext4)
       if mount -t "$DATA_FS" -o rw,noatime "$DATA_DEV" /data 2>/tmp/data-mount.log; then
@@ -157,9 +157,13 @@ if [ -n "$DATA_DEV" ]; then
 fi
 T_DATA=$(now)
 
-# --- glibc runtime check -----------------------------------------------------
-if GLIBC_STATUS=$(/usr/bin/tensoros-glibc-test 2>&1); then :; else
-  GLIBC_STATUS="FAILED: $GLIBC_STATUS"
+# --- OS image (mounted by stage 1) ---------------------------------------------
+# stage1.info: "stage1 <start> <end> <device> <image path>"
+if [ -f /tensoros/stage1.info ] && mountpoint -q /tensoros/lower; then
+  set -- $(cat /tensoros/stage1.info)
+  OS_STATUS="Ubuntu $(cat /etc/tensoros-base 2>/dev/null) image from $4, read-only + RAM overlay (stage 1 done at ${3}s)"
+else
+  OS_STATUS="FAILED: not booted through stage 1 (no read-only OS image)"
 fi
 
 # --- Config ------------------------------------------------------------------
@@ -177,7 +181,7 @@ echo "  kernel -> /init : ${T_INIT}s"
 echo "  GPU             : ${T_GPU}s  ($GPU_STATUS)"
 echo "  network         : ${T_NET}s  ($NET_STATUS)"
 echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
-echo "  glibc runtime   : $GLIBC_STATUS"
+echo "  OS image        : $OS_STATUS"
 echo "  config          : $CONFIG_STATUS"
 echo
 
@@ -240,7 +244,9 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
   case "$NET_STATUS" in eth0\ [0-9]*) ;; *) smoke "network failed: $NET_STATUS" ;; esac
   grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null || smoke "no DNS server from DHCP"
   ip route | grep -q '^default ' || smoke "no default route"
-  case "$GLIBC_STATUS" in FAILED*) smoke "glibc runtime failed" ;; esac
+  case "$OS_STATUS" in FAILED*) smoke "OS image: $OS_STATUS" ;; esac
+  # The OS image must be read-only: writing to / must land in the RAM overlay only.
+  if touch /tensoros/lower/.write-test 2>/dev/null; then smoke "OS image is writable"; rm -f /tensoros/lower/.write-test; fi
 
   if has_opt tensoros.smoke=api; then
     mountpoint -q /data || smoke "data partition not mounted: $DATA_STATUS"
@@ -308,7 +314,8 @@ announce &
 echo "Debug shell. Useful: 'sv status /run/service/*', 'cat /run/tensoros/log/inferenced/current',"
 echo "'nvidia-smi', 'poweroff -f'."
 while true; do
-  setsid cttyhack /bin/sh -l
+  # cttyhack (BusyBox) gives the shell a real controlling terminal, so Ctrl-C works.
+  setsid /usr/lib/tensoros/busybox cttyhack /bin/bash -l
   echo "[init] shell exited, restarting"
   sleep 1
 done

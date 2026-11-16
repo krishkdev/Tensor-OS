@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
 # Unit tests for tensor-modeld (config parsing, validation, API key handling).
-# Runs it under the same static BusyBox that TensorOS uses, so shell and tool
-# behaviour match the real system. Needs scripts/02_build_rootfs.sh to have run.
+# Runs it twice per case, under two different minimal tool sets, so it doesn't
+# depend on one implementation's quirks:
+#   - BusyBox ash + applets (the static BusyBox from 02b_build_initramfs.sh)
+#   - the build host's dash + GNU tools (same as the Ubuntu-based rootfs)
 #
 #   bash tests/test_modeld.sh
 
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$HOME/tensoros-build}"
-ROOTFS="$BUILD_DIR/rootfs"
-BB="$ROOTFS/bin/busybox"
-[[ -x "$BB" ]] || { echo "Build the rootfs first (scripts/02_build_rootfs.sh)"; exit 1; }
+BB_BIN="$BUILD_DIR/busybox-static"
+[[ -x "$BB_BIN" ]] || { echo "Build BusyBox first (scripts/02b_build_initramfs.sh)"; exit 1; }
 
 MODELD="$REPO/rootfs_overlay/usr/lib/tensoros/tensor-modeld"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bb"
+"$BB_BIN" --install -s "$T/bb"
+
+# FLAVOR selects the tool set for run_modeld; the whole suite runs once per flavor.
+FLAVOR="${FLAVOR:-busybox}"
+if [[ -z "${_TEST_MODELD_CHILD:-}" ]]; then
+  rc=0
+  for f in busybox gnu; do
+    echo "=== tool set: $f"
+    FLAVOR=$f _TEST_MODELD_CHILD=1 bash "${BASH_SOURCE[0]}" || rc=1
+  done
+  exit $rc
+fi
+case "$FLAVOR" in
+  busybox) SHELL_CMD=("$T/bb/sh");   TOOL_PATH="$T/bb" ;;
+  gnu)     SHELL_CMD=(/bin/dash);    TOOL_PATH="/usr/bin:/bin:/usr/sbin:/sbin" ;;
+esac
 pass=0; fail=0
 
 # run_modeld <conf-content|@none>  -> sets RC, OUT; data dir has a valid model
@@ -24,10 +42,10 @@ run_modeld() {
   printf 'NOPEnotgguf' > "$T/data/models/bad.gguf"
   : > "$T/data/models/empty.gguf"
   [[ "$1" != "@none" ]] && printf '%b' "$1" > "$T/data/tensoros.conf"
-  OUT=$(env -i PATH="$ROOTFS/bin:$ROOTFS/sbin:$ROOTFS/usr/bin:$ROOTFS/usr/sbin" \
+  OUT=$(env -i PATH="$TOOL_PATH" \
         TENSOROS_TEST=1 TENSOR_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" \
         TENSOROS_DEFAULT_CONF="$REPO/rootfs_overlay/usr/share/tensoros/tensoros.conf.default" \
-        "$BB" sh "$MODELD" 2>&1)
+        "${SHELL_CMD[@]}" "$MODELD" 2>&1)
   RC=$?
 }
 ok()   { echo "  PASS  $1"; pass=$((pass + 1)); }
@@ -54,8 +72,8 @@ k1=$(cat "$T/run/api_key" 2>/dev/null)
 [[ "$k1" =~ ^[0-9a-f]{64}$ && -f "$T/run/api_key_new" && -f "$T/data/.tensoros/api_key" ]] \
   && ok "generates 64-hex key, saves it, marks it new" || bad "key generation"
 # Second boot with same data dir: key must persist and not be "new".
-OUT=$(env -i PATH="$ROOTFS/bin:$ROOTFS/sbin:$ROOTFS/usr/bin:$ROOTFS/usr/sbin" TENSOROS_TEST=1 \
-      TENSOR_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" "$BB" sh "$MODELD" 2>&1); RC=$?
+OUT=$(env -i PATH="$TOOL_PATH" TENSOROS_TEST=1 \
+      TENSOR_DATA_DIR="$T/data" TENSOROS_RUN_DIR="$T/run" "${SHELL_CMD[@]}" "$MODELD" 2>&1); RC=$?
 k2=$(cat "$T/run/api_key" 2>/dev/null)
 [[ $RC == 0 && "$k1" == "$k2" && ! -f "$T/run/api_key_new" ]] && ok "key persists across reboots" || bad "key persistence"
 [[ "$(stat -c %a "$T/run/api_key")" == 600 ]] && ok "runtime key file is mode 600" || bad "key file mode"

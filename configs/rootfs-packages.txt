@@ -1,0 +1,33 @@
+# Ubuntu 24.04 (noble) packages in the TensorOS root filesystem, on top of
+# mmdebstrap's "essential" set (bash, coreutils, util-linux, dpkg, ...).
+# One package per line; comments and blank lines are ignored.
+# No systemd, no init system: TensorOS's own /init is PID 1.
+
+# Boot and system ("essential" doesn't include mount or awk: /init needs both)
+mount
+mawk
+kmod
+procps
+hostname
+iproute2
+udhcpc
+runit
+
+# Hardware inspection (used by the hardware probe and for debugging)
+pciutils
+usbutils
+
+# Developer tools
+ca-certificates
+curl
+wget
+nano
+less
+
+# Runtime libraries llama-server links against. These come from packages only;
+# 02_build_rootfs.sh drops any copies of them from the build stages, which
+# contribute just the NVIDIA/CUDA libraries Ubuntu doesn't ship.
+libstdc++6
+libgcc-s1
+libgomp1
+libssl3t64

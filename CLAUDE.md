@@ -9,7 +9,8 @@ The value of TensorOS is **appliance simplicity**, not raw speed:
 * **Boot-to-API:** No package manager, no login, no services to manage. Power on and the API comes up.
 * **Immutable & reproducible:** The OS is read-only and every boot is identical. User data (models, config) lives on a separate partition.
 * **Small attack surface:** No `systemd`, desktop environment, unused drivers or background daemons. It does one job.
-* **Predictable:** It loads exactly the configured model and fails with a clear error. It never silently does something else.
+* **Predictable:** It loads exactly the configured model and fails with a clear error. It never *silently* does something else: when it adapts to the hardware (e.g. CPU fallback with `GPU_LAYERS=auto`), it says so on screen, in `tensor status` and in the logs.
+* **Works on the PC you have (decided 2026-11-15):** TensorOS boots on any modern 64-bit PC, uses the best AI hardware it finds, and clearly reports what it found and what it's using. It never just fails on unsupported hardware.
 
 Performance claims must be backed by measurements (see **Benchmarking** below). We don't assume a stripped OS makes inference faster. Inference is bound by GPU memory bandwidth, and a headless stock server already uses almost no VRAM.
 
@@ -54,9 +55,11 @@ The model is **never** baked into the OS image. OS and model update independentl
 ## Core Architecture Stack
 1. **Kernel Layer:** Custom-compiled Linux LTS kernel (`6.6.y`) with a stripped `.config` (no sound, no DRM desktop layers, no legacy peripherals, preemptible scheduling, PCIe and loadable module support for NVIDIA). Phase 2 adds: EFI framebuffer console (UEFI laptops have no VGA text mode), USB storage, exFAT, `r8169`.
 2. **Userspace / RootFS:** **glibc-based** rootfs, because NVIDIA's userspace driver (`libcuda.so`) is glibc-only and dynamically linked. **No musl.**
-   * POSIX utilities come from **BusyBox** (static binary; it doesn't depend on the rootfs libc).
-   * The glibc runtime (`ld-linux-x86-64.so.2`, `libc`, `libm`, `libstdc++`, `libgcc_s`, etc.) is copied from the build host (Ubuntu 24.04, glibc 2.39). Anything we compile on the host, like `llama-server`, is then guaranteed to match the libraries it runs against. `scripts/02_build_rootfs.sh` verifies this at build time and `/init` checks it at boot with a small C++ test binary.
-   * No `systemd`. A custom `/init` shell script runs as `PID 1`.
+   * **v0.3+ (decided 2026-11-15): built from Ubuntu 24.04 (noble) packages** with `mmdebstrap` (rootless, user namespaces; no `sudo` at build time). Ubuntu matches the build host exactly (glibc 2.39, the toolchain `llama-server` is compiled with, NVIDIA's CUDA repo). Packages bring firmware, curl, SSH, nano, Wi-Fi tools and later Mesa/Vulkan ready-made and security-maintained instead of hand-copied libraries.
+   * **No `systemd`**, no package manager use at runtime. Our `/init` stays `PID 1` and runit supervises services.
+   * Packed as a read-only, zstd-compressed **SquashFS** (`rootfs.squashfs` on the `TENSOROS` partition), mounted on demand from the USB, with a RAM (tmpfs) overlay on top for runtime writes, discarded on reboot. This replaces the v0.2 "whole OS in the initramfs" design and fixes its RAM and boot-unpacking cost.
+   * A tiny **stage-1 initramfs** (static BusyBox only) finds the boot partition by label, mounts the SquashFS and overlay, and `switch_root`s into the real `/init`.
+   * v0.2 (superseded): BusyBox + glibc libraries copied from the build host, all in the initramfs.
 3. **Accelerator Layer:** Headless NVIDIA **open** kernel modules (`nvidia.ko`, `nvidia-uvm.ko`), built against our exact kernel and loaded at boot without X11/Wayland. Blackwell GPUs **require** the open modules (driver 575+). Ship the matching userspace driver library (`libcuda.so`, same version as the modules) and the CUDA runtime libraries. `/init` creates the `/dev/nvidia*` device nodes itself (no udev).
 4. **Runtime Layer:** `llama-server` (from `llama.cpp`) **only**. No vLLM: it needs Python/PyTorch, which is several GB and can't fit an appliance image. `llama-server` is **linked dynamically** against glibc and CUDA, built with the CUDA toolkit (12.8+ for `sm_120`) in WSL.
 
@@ -73,7 +76,7 @@ Keep `/init` minimal. Separate responsibilities into small scripts (shell script
 ### USB Layout (v0.2)
 | Partition | Filesystem | Contents |
 |---|---|---|
-| 1. `TENSOROS` | FAT32, active | Standalone UEFI GRUB (`EFI/BOOT/BOOTX64.EFI`), kernel, initramfs (the OS), `tensoros.id` marker. Replaceable for OS updates (`write_usb.ps1 -UpdateOS`). |
+| 1. `TENSOROS` | FAT32, active | Standalone UEFI GRUB (`EFI/BOOT/BOOTX64.EFI`), kernel, initramfs, `tensoros.id` marker; from v0.3 also `tensoros/rootfs.squashfs` (the OS itself; the initramfs becomes a small stage 1). Replaceable for OS updates (`write_usb.ps1 -UpdateOS`). |
 | 2. `TENSOR_DATA` | **exFAT** | `models/*.gguf`, `tensoros.conf` (user-editable in Notepad), `.tensoros/` (generated state: API key, events log). |
 
 MBR partition table (the layout most bootable USB tools use; UEFI firmware boots it reliably). The USB boots via UEFI only; the Phase 1 ISO remains the BIOS path.
@@ -91,7 +94,11 @@ GPU_LAYERS=all
 ALLOW_LAN=true
 API_KEY=
 ```
-`GPU_LAYERS` is `all` or 0–999; `0` runs on the CPU (VMs). With no NVIDIA GPU and `GPU_LAYERS` not 0, the inference service refuses to start with a clear error instead of silently falling back to the CPU.
+`GPU_LAYERS`:
+* **`auto` (default from v0.3, decided 2026-11-15):** use the GPU if a supported one is initialized, otherwise run on the CPU, and say so loudly (banner, e.g. *"Running on CPU: GeForce MX350 not supported"*, plus status and logs).
+* `all`: require the GPU; if none is usable, refuse to start with a clear error (for people who want failure over fallback).
+* `0`–`999`: number of layers on the GPU; `0` = CPU only.
+The "CPU only" boot menu entry (`tensoros.nogpu=1`) always forces the CPU.
 * **Never `source` the file** (that would execute it as shell code). Parse `KEY=VALUE` lines against a whitelist of known keys, strip CRLF (it will be edited on Windows), and validate every value: `PORT` numeric 1–65535, `CONTEXT` numeric within bounds, `MODEL` a relative path inside `models/` with no `..`, `ALLOW_LAN` `true|false`, `API_KEY` a safe character set. Unknown keys or invalid values produce a clear error on screen.
 * **Model loading:** load exactly the configured `MODEL`. If it's missing or the runtime fails to initialize (e.g. out of VRAM), report a meaningful error. **Never** silently switch to another model. Hardware-aware model selection waits until we have performance data.
 
@@ -152,8 +159,17 @@ Measured so far: on the RTX 5050 through WSL, ~9,900 tok/s prompt and ~157 tok/s
 
 Laptop test prerequisites: BitLocker is on for C:, so suspend it before turning off Secure Boot (`manage-bde -protectors -disable C: -RebootCount 3`) and have the recovery key; Acer BIOS needs a supervisor password set before Secure Boot can be changed; Ethernet cable plugged in.
 
-### Phase 3 — Developer-Ready (v0.3)
-Make TensorOS pleasant for a developer to operate:
+### Phase 3 — Works on Most PCs + Developer-Ready (v0.3) ⏳ Started 2026-11-15
+Goal: boots on any modern 64-bit PC, uses the best AI hardware it finds, reports clearly what it found. Laptop testing of v0.2 is paused; the remaining Phase 2 hardware checks get folded into testing v0.3. Order:
+1. **Ubuntu 24.04 userspace (mmdebstrap) + read-only SquashFS root + stage-1 initramfs.** Foundation: RAM, boot speed, easy access to drivers and tools. ✅ Built and passing the QEMU UEFI/USB self-test (2026-11-15): kernel → `/init` 4.87 s → 1.90 s, +953 MB RAM available (`docs/benchmarks/2026-11-15-v0.3-squashfs-vs-v0.2-initramfs.md`). Not yet tested on real hardware. Build everything with `scripts/build_all.sh`.
+2. **Hardware probe:** build drivers as modules plus firmware; at boot list PCI/USB devices, load only matching drivers, then lock module loading. Show the result on the banner and save a hardware report to the data partition (becomes the compatibility list).
+3. **All NVIDIA RTX 20/30/40/50** (`CUDA_ARCHS`, Turing firmware) + **`GPU_LAYERS=auto` CPU fallback** + **runtime CPU feature detection** in llama.cpp (no crash on CPUs without AVX2).
+4. **Network:** common Ethernet chips (Intel, Realtek 1G/2.5G, Broadcom), USB Ethernet adapters, phone USB tethering, then **Wi-Fi**.
+5. **Boot:** legacy BIOS on the USB, and **Secure Boot on** via Microsoft-signed shim + TensorOS key (MOK enrollment once). The Mi Notebook test showed Secure Boot is the #1 first-boot obstacle.
+6. **AMD and Intel GPUs via llama.cpp's Vulkan backend** (kernel graphics drivers + Mesa). May slip to Phase 4.
+Later, only if users ask: older NVIDIA (GTX 10, MX) via NVIDIA's closed driver.
+
+Developer usability (alongside the above, mostly from Ubuntu packages):
 * `curl` (built with HTTPS support).
 * SSH access (small server such as `dropbear`), using a public key the user puts on the data partition. Never password login.
 * A `tensor` command: `tensor status` (GPU, model, API, memory, uptime), `tensor logs`, `tensor pull <model>` (download from Hugging Face with checksum verification), `tensor chat` (chat on the console), `tensor config` (edit + validate).
@@ -165,11 +181,10 @@ Make TensorOS pleasant for a developer to operate:
 ### Phase 4 — Public Developer Release (v0.4)
 Others can download and use it:
 * Lite and Ready USB images from one build (see **Distribution**).
-* Support NVIDIA RTX 20–50 series (`CUDA_ARCHS`, Turing firmware), and a hardware compatibility list.
+* A published hardware compatibility list, built from users' hardware reports.
 * README with requirements (initially: NVIDIA RTX 20-series or newer, Ethernet, UEFI with Secure Boot off).
 * License review before distributing anything: model licenses (Qwen/Mistral Apache 2.0 preferred for Ready), NVIDIA driver and CUDA redistribution terms, and the open-core decision.
-* **Before starting:** re-evaluate the build system (custom scripts vs. Buildroot vs. Debian-based userspace).
-* Wi-Fi (many developers use laptops): driver + firmware + credentials on the data partition.
+* (Build system decided early, in Phase 3 step 1: Ubuntu 24.04 packages via mmdebstrap.)
 
 ### Phase 5 — Benchmarks
 See **Benchmarking**: TensorOS vs. Windows vs. Ubuntu Server on the same hardware. Results in `docs/benchmarks/`. Only these numbers may be used in public claims.

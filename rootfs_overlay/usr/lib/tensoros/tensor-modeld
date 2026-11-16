@@ -99,7 +99,8 @@ elif [ -f "$STATE/api_key" ] && valid_key "$(tr -d '\r\n' < "$STATE/api_key")"; 
   KEY_SOURCE=".tensoros/api_key"
 else
   # 32 random bytes -> 64 hex characters.
-  API_KEY=$(head -c 32 /dev/urandom | hexdump -v -e '/1 "%02x"')
+  # (od: POSIX, present in both Ubuntu coreutils and BusyBox; hexdump isn't in Ubuntu's base.)
+  API_KEY=$(head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n')
   valid_key "$API_KEY" || err "Could not generate an API key"
   printf '%s\n' "$API_KEY" > "$STATE/api_key.tmp" && mv "$STATE/api_key.tmp" "$STATE/api_key" && sync \
     || err "Could not save the API key to the USB drive (is it write-protected?)"

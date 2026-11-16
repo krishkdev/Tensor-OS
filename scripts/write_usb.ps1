@@ -69,6 +69,9 @@ foreach ($p in @("$bootSrc\EFI\BOOT\BOOTX64.EFI", "$bootSrc\boot\bzImage", "$boo
   if (-not (Test-Path $p)) { Die "Missing $p. Run scripts/06_build_usb.sh in WSL first." }
 }
 $bootMB = [int](Get-Content (Join-Path $UsbDir "boot-partition-mb"))
+# OS files verified byte-for-byte after copying (rootfs.squashfs from v0.3 on).
+$osFiles = @("boot\bzImage", "boot\initramfs.cpio.gz", "EFI\BOOT\BOOTX64.EFI", "tensoros\rootfs.squashfs") |
+  Where-Object { Test-Path (Join-Path $bootSrc $_) }
 $version = (Get-Content "$bootSrc\tensoros.id" | Select-Object -First 1).Trim()
 
 # --- Target disk checks ------------------------------------------------------------------
@@ -123,9 +126,9 @@ if ($UpdateOS) {
   if ($answer -ne "UPDATE $DiskNumber") { Die "Cancelled." }
   $b = "$($bootVol.DriveLetter):\"
   Log "Replacing OS files on $b"
-  Remove-Item "$b\boot", "$b\EFI", "$b\tensoros.id" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$b\boot", "$b\EFI", "$b\tensoros", "$b\tensoros.id" -Recurse -Force -ErrorAction SilentlyContinue
   Copy-Tree $bootSrc $b
-  foreach ($f in @("boot\bzImage", "boot\initramfs.cpio.gz", "EFI\BOOT\BOOTX64.EFI")) { Verify-Same (Join-Path $bootSrc $f) (Join-Path $b $f) }
+  foreach ($f in $osFiles) { Verify-Same (Join-Path $bootSrc $f) (Join-Path $b $f) }
   Log "Done: disk $DiskNumber now has $version. Models and tensoros.conf were not touched."
   exit 0
 }
@@ -184,7 +187,7 @@ Log "Copying data files to $d (includes the model; this can take a few minutes)"
 Copy-Tree $dataSrc $d
 
 Log "Verifying"
-foreach ($f in @("boot\bzImage", "boot\initramfs.cpio.gz", "EFI\BOOT\BOOTX64.EFI")) { Verify-Same (Join-Path $bootSrc $f) (Join-Path $b $f) }
+foreach ($f in $osFiles) { Verify-Same (Join-Path $bootSrc $f) (Join-Path $b $f) }
 Get-ChildItem (Join-Path $dataSrc "models") -File -ErrorAction SilentlyContinue | ForEach-Object {
   $dst = Join-Path $d "models\$($_.Name)"
   if ((Get-Item $dst).Length -ne $_.Length) { Die "Verification failed: $dst has the wrong size" }

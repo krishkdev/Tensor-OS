@@ -2,8 +2,9 @@
 # Boot TensorOS in headless QEMU.
 #
 # Usage:
-#   scripts/run_qemu.sh            boot bzImage + initramfs directly; serial console
-#                                  (Ctrl-A X to quit QEMU)
+#   scripts/run_qemu.sh            boot bzImage + initramfs directly, with the USB test
+#                                  image attached as a disk (read-only snapshot) for the
+#                                  OS image and data partition; serial console (Ctrl-A X quits)
 #   scripts/run_qemu.sh --smoke    automated boot test (tensoros.smoke=1); exits 0 only if
 #                                  /init reports TENSOROS_SMOKE_PASS with no kernel panic
 #   scripts/run_qemu.sh --iso      boot the ISO through BIOS GRUB (press 's' at the menu
@@ -62,8 +63,17 @@ case "$MODE" in
     MEM_DEFAULT=6G; CPUS_DEFAULT=4; TIMEOUT_DEFAULT=900 ;;
   direct)
     [[ -f "$KERNEL" ]] || die "Missing $KERNEL; run scripts/01_build_kernel.sh"
-    [[ -f "$INITRD" ]] || die "Missing $INITRD; run scripts/02_build_rootfs.sh"
-    MEDIA=(-kernel "$KERNEL" -initrd "$INITRD") ;;
+    [[ -f "$INITRD" ]] || die "Missing $INITRD; run scripts/02b_build_initramfs.sh"
+    MEDIA=(-kernel "$KERNEL" -initrd "$INITRD")
+    # From v0.3 the OS lives in tensoros/rootfs.squashfs on the TENSOROS
+    # partition, so stage 1 needs a disk: attach the USB test image as a virtio
+    # disk. snapshot=on: writes go to a temporary file, the image stays unchanged.
+    if [[ -f "$USBIMG" ]]; then
+      MEDIA+=(-drive "file=$USBIMG,if=virtio,format=raw,snapshot=on")
+      MEM_DEFAULT=4G; CPUS_DEFAULT=4; TIMEOUT_DEFAULT=600
+    else
+      warn "No $USBIMG (run scripts/06_build_usb.sh): stage 1 will not find the OS image"
+    fi ;;
 esac
 TIMEOUT="${SMOKE_TIMEOUT:-$TIMEOUT_DEFAULT}"
 

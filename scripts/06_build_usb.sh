@@ -3,7 +3,7 @@
 #
 #   -> $BUILD_DIR/usb/boot/   files for the FAT32 "TENSOROS" boot partition
 #        EFI/BOOT/BOOTX64.EFI  GRUB (UEFI, standalone, menu embedded)
-#        boot/bzImage, boot/initramfs.cpio.gz, tensoros.id
+#        boot/bzImage, boot/initramfs.cpio.gz (stage 1), tensoros/rootfs.squashfs (the OS), tensoros.id
 #   -> $BUILD_DIR/usb/data/   initial contents of the "TENSOR_DATA" partition
 #        tensoros.conf, models/ (with the test model if WITH_MODEL=1)
 #   -> $BUILD_DIR/usb/tensoros-usb-test.img
@@ -20,19 +20,21 @@
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-VERSION="${VERSION:-v0.2}"
+VERSION="${VERSION:-v0.3}"
 WITH_MODEL="${WITH_MODEL:-1}"
 MODEL_FILE="${MODEL_FILE:-Qwen3-1.7B-Q8_0.gguf}"
 TEST_GPU_LAYERS="${TEST_GPU_LAYERS:-0}"
 KERNEL="$BUILD_DIR/bzImage"
 INITRD="$BUILD_DIR/initramfs.cpio.gz"
+ROOTFS_IMG="$BUILD_DIR/rootfs.squashfs"
 OUT="$BUILD_DIR/usb"
 BOOTDIR="$OUT/boot"
 DATADIR="$OUT/data"
 TESTIMG="$OUT/tensoros-usb-test.img"
 
 [[ -f "$KERNEL" ]] || die "Missing $KERNEL; run scripts/01_build_kernel.sh"
-[[ -f "$INITRD" ]] || die "Missing $INITRD; run scripts/02_build_rootfs.sh"
+[[ -f "$INITRD" ]] || die "Missing $INITRD; run scripts/02b_build_initramfs.sh"
+[[ -f "$ROOTFS_IMG" ]] || die "Missing $ROOTFS_IMG; run scripts/02_build_rootfs.sh"
 [[ -d /usr/lib/grub/x86_64-efi ]] || die "UEFI GRUB not installed (sudo apt install grub-efi-amd64-bin)"
 for t in grub-mkstandalone mkfs.vfat mcopy mmd mke2fs sfdisk; do
   command -v "$t" >/dev/null || die "$t not found (apt install grub-efi-amd64-bin dosfstools mtools e2fsprogs fdisk)"
@@ -50,6 +52,8 @@ grub-mkstandalone -O x86_64-efi -o "$BOOTDIR/EFI/BOOT/BOOTX64.EFI" \
   "boot/grub/grub.cfg=$OUT/grub.cfg"
 cp "$KERNEL" "$BOOTDIR/boot/bzImage"
 cp "$INITRD" "$BOOTDIR/boot/initramfs.cpio.gz"
+mkdir -p "$BOOTDIR/tensoros"
+cp "$ROOTFS_IMG" "$BOOTDIR/tensoros/rootfs.squashfs"
 printf 'TensorOS %s\n' "$VERSION" > "$BOOTDIR/tensoros.id"
 
 boot_mb=$(( $(du -sm "$BOOTDIR" | cut -f1) ))

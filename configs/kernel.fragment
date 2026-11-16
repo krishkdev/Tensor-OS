@@ -68,6 +68,16 @@ CONFIG_NLS_UTF8=y
 CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 
+# --- Phase 3: read-only SquashFS root with a RAM overlay (stage-1 initramfs
+# mounts tensoros/rootfs.squashfs from the TENSOROS partition via loop) ---
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_ZSTD=y
+CONFIG_SQUASHFS_XZ=y
+CONFIG_OVERLAY_FS=y
+# Virtual disks in QEMU tests.
+CONFIG_VIRTIO_BLK=y
+
 # --- Phase 2: laptop Ethernet (Killer E2600 = Realtek, r8169) ---
 CONFIG_R8169=y
 CONFIG_REALTEK_PHY=y

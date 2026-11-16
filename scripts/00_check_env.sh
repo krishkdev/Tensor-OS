@@ -5,7 +5,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 PKGS=(build-essential bc bison flex libssl-dev libelf-dev cpio xorriso isolinux
-      grub-pc-bin grub-common mtools qemu-system-x86 debootstrap git wget)
+      grub-pc-bin grub-common grub-efi-amd64-bin mtools qemu-system-x86 ovmf git wget
+      mmdebstrap uidmap squashfs-tools zstd exfatprogs dosfstools cmake ninja-build pkg-config)
 
 . /etc/os-release
 log "Host: $PRETTY_NAME, kernel $(uname -r), $(nproc) CPUs, $(free -g | awk '/Mem:/{print $2}') GB RAM"

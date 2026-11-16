@@ -1,0 +1,71 @@
+#!/bin/sh
+# TensorOS stage 1 (initramfs PID 1). Runs BusyBox only.
+#
+# Finds the TENSOROS boot partition by label, mounts the read-only OS image
+# (tensoros/rootfs.squashfs) from it, puts a RAM overlay on top, and hands over
+# to the real /init inside it with switch_root. Nothing on the USB is written.
+#
+# Kernel command-line options:
+#   tensoros.boot=LABEL=TENSOROS          where the OS image lives (default)
+#   tensoros.image=tensoros/rootfs.squashfs path of the image on that partition
+#   tensoros.stage1shell=1                stop here with a shell (debugging)
+
+export PATH=/bin:/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+T0=$(cut -d' ' -f1 /proc/uptime)
+
+CMDLINE=$(cat /proc/cmdline)
+opt() {   # opt NAME DEFAULT -> value of tensoros.NAME=... or DEFAULT
+  for w in $CMDLINE; do case "$w" in "tensoros.$1="*) echo "${w#*=}"; return ;; esac; done
+  echo "$2"
+}
+BOOT_SPEC=$(opt boot LABEL=TENSOROS)
+IMAGE=$(opt image tensoros/rootfs.squashfs)
+
+rescue() {
+  echo
+  echo "TensorOS stage 1: $*"
+  echo "Dropping to a rescue shell. Useful: blkid, ls /dev, dmesg | tail, cat /proc/cmdline"
+  exec setsid cttyhack /bin/sh
+}
+
+[ "$(opt stage1shell 0)" = 1 ] && rescue "stopped by tensoros.stage1shell=1"
+
+# USB storage can take a few seconds to show up.
+DEV=""
+n=0
+while [ "$n" -lt 60 ]; do
+  DEV=$(findfs "$BOOT_SPEC" 2>/dev/null) && break
+  sleep 0.25; n=$((n + 1))
+done
+[ -n "$DEV" ] || rescue "boot partition $BOOT_SPEC not found after 15 s"
+
+mkdir -p /run/boot /run/lower /run/rw /newroot
+mount -o ro "$DEV" /run/boot 2>/dev/null || rescue "could not mount $DEV ($BOOT_SPEC)"
+[ -f "/run/boot/$IMAGE" ] || rescue "OS image $IMAGE not found on $DEV"
+mount -t squashfs -o ro,loop "/run/boot/$IMAGE" /run/lower 2>/dev/null \
+  || rescue "could not mount $IMAGE (corrupt image or kernel without SquashFS/zstd?)"
+
+# Writable layer in RAM: everything written at runtime is gone after reboot.
+mount -t tmpfs -o mode=0755 tmpfs /run/rw
+mkdir -p /run/rw/upper /run/rw/work
+mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/rw/upper,workdir=/run/rw/work /newroot \
+  || rescue "could not set up the overlay root"
+
+# Keep the boot partition, image and overlay reachable from the real system
+# (for debugging and OS updates), and hand over /dev.
+mkdir -p /newroot/tensoros/boot /newroot/tensoros/lower /newroot/tensoros/rw
+mount --move /run/boot  /newroot/tensoros/boot
+mount --move /run/lower /newroot/tensoros/lower
+mount --move /run/rw    /newroot/tensoros/rw
+mount --move /dev       /newroot/dev
+
+T1=$(cut -d' ' -f1 /proc/uptime)
+echo "stage1 $T0 $T1 $DEV $IMAGE" > /newroot/tensoros/stage1.info
+
+[ -x /newroot/init ] || rescue "the OS image has no /init"
+umount /proc /sys
+exec switch_root /newroot /init
