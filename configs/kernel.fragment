@@ -10,6 +10,8 @@ CONFIG_LOCALVERSION="-tensoros"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y
+# Machine vendor/model in /sys/class/dmi/id (names the hardware report).
+CONFIG_DMIID=y
 
 # --- Boot: initramfs, devtmpfs, serial console ---
 CONFIG_BLK_DEV_INITRD=y
@@ -41,10 +43,35 @@ CONFIG_NET=y
 CONFIG_INET=y
 CONFIG_UNIX=y
 CONFIG_PACKET=y
-CONFIG_E1000=y
-CONFIG_E1000E=y
 CONFIG_VIRTIO_PCI=y
-CONFIG_VIRTIO_NET=y
+
+# --- Phase 3: hardware drivers are modules (=m). At boot /init's hardware
+# probe loads only the ones matching the machine's PCI/USB devices
+# (modalias), then locks module loading. Boot-critical drivers (USB storage,
+# filesystems, loop, SquashFS) stay built in (=y): stage 1 needs them before
+# any module can be loaded. Firmware for these modules comes from Ubuntu's
+# linux-firmware packages (scripts/01b_stage_modules.sh). ---
+# Wired Ethernet, PCIe:
+CONFIG_E1000=m
+CONFIG_E1000E=m
+CONFIG_IGB=m
+CONFIG_IGC=m
+CONFIG_R8169=m
+CONFIG_REALTEK_PHY=m
+CONFIG_TIGON3=m
+CONFIG_AQTION=m
+# Virtual machines (QEMU virtio, VirtualBox/QEMU e1000 above):
+CONFIG_VIRTIO_NET=m
+# USB Ethernet adapters and phone USB tethering:
+CONFIG_USB_NET_DRIVERS=y
+CONFIG_USB_USBNET=m
+CONFIG_USB_RTL8152=m
+CONFIG_USB_NET_AX8817X=m
+CONFIG_USB_NET_AX88179_178A=m
+CONFIG_USB_NET_CDCETHER=m
+CONFIG_USB_NET_CDC_NCM=m
+CONFIG_USB_NET_RNDIS_HOST=m
+CONFIG_USB_IPHETH=m
 
 # --- Stripped: sound ---
 # CONFIG_SOUND is not set
@@ -77,10 +104,6 @@ CONFIG_SQUASHFS_XZ=y
 CONFIG_OVERLAY_FS=y
 # Virtual disks in QEMU tests.
 CONFIG_VIRTIO_BLK=y
-
-# --- Phase 2: laptop Ethernet (Killer E2600 = Realtek, r8169) ---
-CONFIG_R8169=y
-CONFIG_REALTEK_PHY=y
 
 # --- Phase 2: NVIDIA open kernel modules ---
 # GSP firmware is loaded from /lib/firmware/nvidia/<version>/.

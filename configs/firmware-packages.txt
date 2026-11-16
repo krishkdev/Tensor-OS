@@ -1,0 +1,6 @@
+# Ubuntu noble firmware packages that scripts/01b_stage_modules.sh downloads.
+# Only the files our kernel modules ask for (modinfo -F firmware) are copied
+# into the image, so adding a package here costs nothing unless a module needs it.
+linux-firmware-realtek     # r8169 / RTL8125 (rtl_nic/*), r8152 USB Ethernet
+linux-firmware-misc        # Broadcom tg3 (tigon/*) and other Ethernet chips
+linux-firmware-intel-misc  # Intel Ethernet extras

@@ -89,6 +89,8 @@ make -j"$JOBS" bzImage modules
 [[ -f Module.symvers ]] || die "Module.symvers missing after build"
 
 cp arch/x86/boot/bzImage "$BUILD_DIR/bzImage"
+# Fresh every time, so modules dropped from the config don't linger.
+rm -rf "$BUILD_DIR/kmods"
 make -s modules_install INSTALL_MOD_PATH="$BUILD_DIR/kmods" INSTALL_MOD_STRIP=1 >/dev/null
 echo "$(make -s kernelrelease)" > "$BUILD_DIR/kernel.release"
 log "Done: $BUILD_DIR/bzImage ($(du -h "$BUILD_DIR/bzImage" | cut -f1)), config saved to $BUILD_DIR/kernel.config"

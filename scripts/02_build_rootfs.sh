@@ -3,6 +3,7 @@
 #
 #   Ubuntu noble ("essential" + configs/rootfs-packages.txt), built rootless
 #   with mmdebstrap in a user namespace
+#   + kernel-stage (01b_stage_modules.sh: driver modules + their firmware)
 #   + nvidia-stage (04_build_nvidia.sh) + llama-stage (05_build_llama.sh)
 #   + rootfs_overlay/ (our /init, services, config template)
 #   -> $BUILD_DIR/rootfs.squashfs   (read-only, zstd; goes on the TENSOROS partition
@@ -19,14 +20,14 @@
 #   SUITE                  Ubuntu release (default noble; must match the build host's
 #                          glibc, since llama-server is compiled there)
 #   MIRROR                 default http://archive.ubuntu.com/ubuntu
-#   STAGES                 component stages to merge (default "nvidia-stage llama-stage")
+#   STAGES                 component stages to merge (default "kernel-stage nvidia-stage llama-stage")
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 SUITE="${SUITE:-noble}"
 MIRROR="${MIRROR:-http://archive.ubuntu.com/ubuntu}"
 SECURITY_MIRROR="${SECURITY_MIRROR:-http://security.ubuntu.com/ubuntu}"
-STAGES="${STAGES-nvidia-stage llama-stage}"
+STAGES="${STAGES-kernel-stage nvidia-stage llama-stage}"
 OVERLAY="$REPO_DIR/rootfs_overlay"
 PKG_FILE="$REPO_DIR/configs/rootfs-packages.txt"
 STAGE="$BUILD_DIR/rootfs-stage"     # our files, merged into the image by mmdebstrap
@@ -39,6 +40,8 @@ done
 grep -q "^$USER:" /etc/subuid && grep -q "^$USER:" /etc/subgid \
   || die "No /etc/subuid or /etc/subgid entry for $USER (needed for rootless builds)"
 [[ -x "$BUILD_DIR/busybox-static" ]] || die "Missing $BUILD_DIR/busybox-static; run scripts/02b_build_initramfs.sh first"
+[[ -f "$BUILD_DIR/kernel.release" ]] || die "Missing $BUILD_DIR/kernel.release; run scripts/01_build_kernel.sh first"
+KREL=$(cat "$BUILD_DIR/kernel.release")
 
 . /etc/os-release
 [[ "$VERSION_CODENAME" == "$SUITE" ]] || warn "Build host is $VERSION_CODENAME but the image is $SUITE: binaries compiled here may not match the image's libraries"
@@ -114,6 +117,7 @@ mmdebstrap \
   --customize-hook="sync-in $STAGE /" \
   --customize-hook="find \"\$1\" -xdev -uid $(id -u) -exec chown -h 0:0 {} +" \
   --customize-hook='chroot "$1" ldconfig' \
+  --customize-hook="chroot \"\$1\" depmod -a $KREL" \
   --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \
   --customize-hook='rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/* "$1"/var/log/*' \
   "$SUITE" "$TAR" \
@@ -135,7 +139,8 @@ done
 # only at boot as a confusing half-working system).
 NEEDED_CMDS="sh bash mount umount mountpoint awk sed grep cut tr head od cat cp mv rm mkdir touch ln
   date sleep basename df free pidof kill dmesg findfs blkid mknod insmod hostname ip udhcpc
-  wget curl sha256sum runsvdir runsv sv svlogd setsid poweroff reboot"
+  wget curl sha256sum runsvdir runsv sv svlogd setsid poweroff reboot
+  modprobe lspci lsusb xargs sort"
 missing_cmds=""
 for c in $NEEDED_CMDS; do
   grep -Eq " \./usr/(s?bin)/$c( |$)" "$listing" || missing_cmds="$missing_cmds $c"
@@ -143,6 +148,8 @@ done
 [[ -z "$missing_cmds" ]] || die "Commands missing from the image:$missing_cmds (add their packages to configs/rootfs-packages.txt)"
 for s in $STAGES; do
   case "$s" in
+    kernel-stage) grep -q " ./usr/lib/modules/$KREL/modules.alias.bin$" "$listing" || die "Image has no module index for $KREL (depmod)"
+                  grep -q '/r8169\.ko$' "$listing" || die "Image is missing the r8169 driver module" ;;
     nvidia-stage) grep -q 'libcuda.so.1' "$listing" || die "Image is missing libcuda" ;;
     llama-stage)  grep -q ' ./usr/bin/llama-server$' "$listing" || die "Image is missing llama-server" ;;
   esac

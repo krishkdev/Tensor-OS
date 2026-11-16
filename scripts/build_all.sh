@@ -6,7 +6,7 @@
 #   SKIP_TEST=1 bash scripts/build_all.sh   build only
 #
 # Steps:
-#   00 check host  -> 01 kernel -> 04 NVIDIA driver -> 05 llama-server
+#   00 check host  -> 01 kernel -> 01b driver modules + firmware -> 04 NVIDIA driver -> 05 llama-server
 #   -> fetch_model -> 02b stage-1 initramfs -> 02 rootfs.squashfs -> 06 USB files
 #   -> QEMU UEFI/USB self-test
 # Then write a real drive from Windows with scripts/write_usb.ps1.
@@ -18,6 +18,7 @@ step() { log "=== $1"; shift; bash "$@" || die "step failed: $*"; }
 
 step "check host"            "$S/00_check_env.sh"
 step "kernel"                "$S/01_build_kernel.sh"
+step "kernel modules"        "$S/01b_stage_modules.sh"
 step "NVIDIA driver"         "$S/04_build_nvidia.sh"
 step "llama-server"          "$S/05_build_llama.sh"
 step "model"                 "$S/fetch_model.sh"

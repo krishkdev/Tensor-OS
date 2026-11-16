@@ -2,7 +2,8 @@
 # TensorOS PID 1.
 #
 # Boot flow:
-#   mounts -> NVIDIA driver (if an NVIDIA GPU is present) -> network
+#   mounts -> hardware probe (load drivers matching PCI/USB devices)
+#   -> NVIDIA driver (if an NVIDIA GPU is present) -> lock module loading -> network
 #   -> USB data partition (label TENSOR_DATA) -> tensor-modeld (config)
 #   -> runit supervisor (tensor-inferenced = llama-server) -> debug shell
 #
@@ -35,6 +36,31 @@ hostname -F /etc/hostname
 # During boot, show kernel warnings and errors on screen (helps diagnose
 # hardware problems). After the banner they're turned off; see "Services".
 echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null
+
+# --- Hardware probe ------------------------------------------------------------------
+# Drivers are kernel modules. Load exactly the ones matching the devices
+# present (each device's modalias, resolved through depmod's index),
+# nothing else. NVIDIA is excluded here (modprobe.d blacklist) and loaded
+# explicitly below. Module loading is locked afterwards (see "Lock").
+PROBED=""
+probe_hardware() {
+  # Loading a driver can create new child devices (a NIC's PHY, a virtio
+  # device): repeat until nothing new appears (at most 3 rounds).
+  local round
+  for round in 1 2 3; do probe_round || break; done
+}
+probe_round() {   # returns 1 when there was nothing new to load
+  local aliases
+  # Every bus, not just PCI/USB: e.g. a virtio NIC sits on the virtio bus
+  # behind its PCI device, and Ethernet PHYs on the mdio bus behind the NIC.
+  aliases=$(cat /sys/bus/*/devices/*/modalias 2>/dev/null | sort -u)
+  [ "$aliases" = "$PROBED" ] && return 1   # nothing new since the last round
+  PROBED=$aliases
+  # -b: honour blacklists, -q: devices without a driver are not errors.
+  echo "$aliases" | xargs -r modprobe -a -b -q 2>>/tmp/probe.log
+}
+probe_hardware
+T_PROBE=$(now)
 
 # --- NVIDIA driver -----------------------------------------------------------------
 NV_PCI=""   # vendor:device of the first NVIDIA GPU, e.g. 10de:1c94
@@ -99,6 +125,10 @@ elif has_nvidia_gpu; then
 fi
 echo "$GPU_STATUS" > /run/tensoros/gpu_status
 T_GPU=$(now)
+
+# Second probe pass: USB devices behind hubs (e.g. a USB Ethernet adapter) can
+# finish enumerating after the first pass; the NVIDIA step gave them time.
+probe_hardware
 
 # Only /init loads kernel modules. Without this, NVIDIA's libcuda runs the
 # program named in /proc/sys/kernel/modprobe ("modprobe nvidia") whenever the
@@ -174,10 +204,106 @@ else
   CONFIG_STATUS="ERROR: $(cat /run/tensoros/error 2>/dev/null)"
 fi
 
+# --- Hardware summary + report ------------------------------------------------------
+# What we found, what we use, and what we can't use yet. The full report goes to
+# the data partition (one file per machine model), so users can send it in and
+# it can grow into the hardware compatibility list. No serial numbers or MAC
+# addresses are written.
+pci_name() {   # "Vendor Device" for a PCI slot, from pci.ids
+  lspci -s "$1" -vmm 2>/dev/null | awk -F'\t' '/^Vendor:/ {v=$2} /^Device:/ {d=$2} END {print v " " d}'
+}
+NOT_USED=""    # one line per device we can't use yet
+not_used() { NOT_USED="${NOT_USED}$1
+"; }
+for d in /sys/bus/pci/devices/*; do
+  [ -e "$d/driver" ] && continue
+  class=$(cat "$d/class"); vendor=$(cat "$d/vendor")
+  id="$(sed 's/^0x//' "$d/vendor"):$(sed 's/^0x//' "$d/device")"
+  case "$class" in
+    0x0280*) not_used "$(pci_name "${d##*/}") [$id]: Wi-Fi is not supported yet (use Ethernet)" ;;
+    0x02*)   not_used "$(pci_name "${d##*/}") [$id]: network chip without a driver in TensorOS" ;;
+    0x03*)   [ "$vendor" = 0x10de ] && continue   # NVIDIA: explained on the GPU line
+             not_used "$(pci_name "${d##*/}") [$id]: GPU not used for AI (AMD/Intel GPU support is planned)" ;;
+  esac
+done
+CPU_FLAGS=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
+case "$CPU_FLAGS" in
+  *" avx2 "*) ;;
+  *) not_used "CPU has no AVX2: this TensorOS build's inference engine needs it (support for older CPUs is planned)" ;;
+esac
+N_PCI=$(ls /sys/bus/pci/devices | wc -l)
+N_USB=$(ls /sys/bus/usb/devices | grep -v ':' | grep -vc '^usb')   # devices, not hubs' interfaces or root hubs
+DRIVERS=$(cut -d' ' -f1 /proc/modules | sort | tr '\n' ' ')
+HW_STATUS="$N_PCI PCI + $N_USB USB devices; drivers loaded: ${DRIVERS:-none}"
+
+write_hw_report() {
+  local f=/run/tensoros/hardware.txt
+  {
+    echo "TensorOS hardware report"
+    echo "generated : $(date -u '+%Y-%m-%d %H:%M UTC') (machine clock)"
+    echo "TensorOS  : $(cat /etc/tensoros-release) | kernel $(uname -r)"
+    echo "machine   : $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) $(cat /sys/class/dmi/id/product_name 2>/dev/null)"
+    board="$(cat /sys/class/dmi/id/board_vendor 2>/dev/null) $(cat /sys/class/dmi/id/board_name 2>/dev/null)"
+    [ -n "${board# }" ] && echo "board     : $board"
+    echo "firmware  : $([ -d /sys/firmware/efi ] && echo UEFI || echo BIOS), $(cat /sys/class/dmi/id/bios_vendor 2>/dev/null) $(cat /sys/class/dmi/id/bios_version 2>/dev/null)"
+    echo "CPU       : $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(grep -c '^processor' /proc/cpuinfo) threads"
+    printf 'CPU flags :'
+    for fl in sse4_2 avx avx2 fma f16c avx512f avx512_vnni avx_vnni; do
+      case "$CPU_FLAGS" in *" $fl "*) printf ' %s' "$fl" ;; esac
+    done; echo
+    echo "RAM       : $(awk '/^MemTotal/ {printf "%.1f GB", $2/1048576}' /proc/meminfo)"
+    echo "GPU       : $GPU_STATUS"
+    echo "network   : $NET_STATUS"
+    echo
+    echo "== Not usable by TensorOS yet"
+    if [ -n "$NOT_USED" ]; then printf '%s' "$NOT_USED"; else echo "(nothing)"; fi
+    echo
+    echo "== Network interfaces"
+    for i in /sys/class/net/*; do
+      [ -e "$i/device" ] || continue   # real hardware only (skips lo, sit0, ...)
+      drv=$(basename "$(readlink "$i/device/driver" 2>/dev/null)" 2>/dev/null)
+      case "$(cat "$i/carrier" 2>/dev/null)" in 1) link=up ;; 0) link="down (no cable?)" ;; *) link="off" ;; esac
+      speed=$(cat "$i/speed" 2>/dev/null); case "$speed" in ''|-*|0) speed="?" ;; esac
+      echo "${i##*/}: driver ${drv:-?}, link $link, $speed Mb/s"
+    done
+    echo
+    echo "== Storage"
+    for b in /sys/block/*; do
+      case "${b##*/}" in loop*|ram*) continue ;; esac
+      echo "${b##*/}: $(awk '{printf "%.1f GB", $1*512/1e9}' "$b/size"), $(cat "$b/device/vendor" 2>/dev/null | sed 's/ *$//') $(cat "$b/device/model" 2>/dev/null | sed 's/ *$//')$( [ "$(cat "$b/removable" 2>/dev/null)" = 1 ] && echo ', removable')"
+    done
+    echo
+    echo "== Kernel modules loaded at boot (module loading is locked afterwards;"
+    echo "   devices plugged in later get no driver until the next boot)"
+    echo "$DRIVERS"
+    echo
+    echo "== PCI devices (lspci -nnk)"
+    lspci -nnk 2>&1
+    echo
+    echo "== USB devices (lsusb)"
+    lsusb 2>&1
+  } > "$f" 2>/dev/null
+  HW_REPORT=""
+  if mountpoint -q /data; then
+    local name
+    name=$(printf '%s %s' "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" \
+           | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | sed 's/^_//; s/_$//' | cut -c1-80)
+    mkdir -p /data/.tensoros/hardware
+    if cp "$f" "/data/.tensoros/hardware/${name:-unknown}.txt" 2>/dev/null; then
+      sync "/data/.tensoros/hardware/${name:-unknown}.txt" 2>/dev/null
+      HW_REPORT=".tensoros/hardware/${name:-unknown}.txt"
+    fi
+  fi
+}
+write_hw_report
+
 # --- Banner ------------------------------------------------------------------
 cat /etc/tensoros-banner
 echo "  $(cat /etc/tensoros-release) | kernel $(uname -r)"
 echo "  kernel -> /init : ${T_INIT}s"
+echo "  hardware        : ${T_PROBE}s  ($HW_STATUS)"
+printf '%s' "$NOT_USED" | while IFS= read -r l; do echo "  not used        : $l"; done
+[ -n "$HW_REPORT" ] && echo "  hardware report : $HW_REPORT on the USB data partition"
 echo "  GPU             : ${T_GPU}s  ($GPU_STATUS)"
 echo "  network         : ${T_NET}s  ($NET_STATUS)"
 echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
@@ -289,6 +415,20 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
     # Module loading must be locked after boot (found on a real laptop with an
     # unsupported NVIDIA GPU, where libcuda kept calling modprobe directly).
     [ "$(cat /proc/sys/kernel/modules_disabled)" = 1 ] || smoke "module loading is not locked after boot"
+    # Hardware probe: the NIC driver is a module, so a working network means the
+    # probe loaded it. Check that explicitly, plus the report on the USB.
+    nic_mod=$(basename "$(readlink /sys/class/net/eth0/device/driver/module 2>/dev/null)" 2>/dev/null)
+    if [ -n "$nic_mod" ] && grep -q "^$nic_mod " /proc/modules; then
+      echo "SMOKE: hardware probe loaded the network driver ($nic_mod); drivers: $DRIVERS"
+    else
+      smoke "network driver was not loaded by the hardware probe (eth0 driver module: '${nic_mod:-none}')"
+    fi
+    grep -q '^nvidia' /proc/modules && [ ! -d /proc/driver/nvidia/gpus ] && smoke "NVIDIA module loaded without a GPU"
+    if [ -n "$HW_REPORT" ] && grep -q '^== PCI devices' "/data/$HW_REPORT"; then
+      echo "SMOKE: hardware report OK ($HW_REPORT)"
+    else
+      smoke "hardware report not written to the data partition"
+    fi
     if [ ! -d /proc/driver/nvidia ]; then
       before=$(dmesg | grep -c 'NVRM:')
       modprobe nvidia 2>/dev/null && smoke "modprobe nvidia succeeded after boot"
