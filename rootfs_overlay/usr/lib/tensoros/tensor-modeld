@@ -20,7 +20,7 @@ RUN="${TENSOROS_RUN_DIR:-/run/tensoros}"
 DEFAULT_CONF="${TENSOROS_DEFAULT_CONF:-/usr/share/tensoros/tensoros.conf.default}"
 
 mkdir -p "$RUN"
-rm -f "$RUN/runtime.env" "$RUN/config.ok" "$RUN/error" "$RUN/api_key" "$RUN/api_key_new"
+rm -f "$RUN/runtime.env" "$RUN/config.ok" "$RUN/error" "$RUN/api_key" "$RUN/api_key_new" "$RUN/wifi.conf" "$RUN/wifi_ssid"
 
 err() {
   echo "$*" > "$RUN/error"
@@ -42,6 +42,7 @@ fi
 
 # --- Parse -------------------------------------------------------------------
 CFG_MODEL=""; CFG_PORT=8080; CFG_CONTEXT=8192; CFG_GPU_LAYERS=auto; CFG_ALLOW_LAN=true; CFG_API_KEY=""
+CFG_WIFI_SSID=""; CFG_WIFI_PASSWORD=""; CFG_WIFI_COUNTRY=""
 seen=" "
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
@@ -53,14 +54,56 @@ while IFS= read -r line || [ -n "$line" ]; do
   val=$(trim "${line#*=}")
   case "$val" in \"*\") val=${val#\"}; val=${val%\"} ;; esac
   case "$key" in
-    MODEL|PORT|CONTEXT|GPU_LAYERS|ALLOW_LAN|API_KEY) ;;
-    *) err "tensoros.conf line $lineno: unknown setting '$key'. Known: MODEL PORT CONTEXT GPU_LAYERS ALLOW_LAN API_KEY" ;;
+    MODEL|PORT|CONTEXT|GPU_LAYERS|ALLOW_LAN|API_KEY|WIFI_SSID|WIFI_PASSWORD|WIFI_COUNTRY) ;;
+    *) err "tensoros.conf line $lineno: unknown setting '$key'. Known: MODEL PORT CONTEXT GPU_LAYERS ALLOW_LAN API_KEY WIFI_SSID WIFI_PASSWORD WIFI_COUNTRY" ;;
   esac
   case "$seen" in *" $key "*) err "tensoros.conf line $lineno: $key is set more than once" ;; esac
   seen="$seen$key "
   # Safe: $key is whitelisted above, and \$val is assigned as data, never evaluated.
   eval "CFG_$key=\$val"
 done < "$CONF"
+
+# --- Wi-Fi ----------------------------------------------------------------------
+# Checked first, so a missing model (e.g. a fresh Lite drive) doesn't keep the
+# machine offline. Writes wifi.conf (wpa_supplicant, mode 0600) for /init.
+# The SSID is written as hex and the password as a quoted string, which
+# wpa_supplicant ends at the LAST quote, so no value can break the file.
+if [ -n "$CFG_WIFI_SSID" ] || [ -n "$CFG_WIFI_PASSWORD" ]; then
+  [ -n "$CFG_WIFI_SSID" ] || err "WIFI_PASSWORD is set but WIFI_SSID (the network name) is empty"
+  n=$(printf '%s' "$CFG_WIFI_SSID" | wc -c)
+  [ "$n" -le 32 ] || err "WIFI_SSID is too long ($n bytes; Wi-Fi network names are at most 32)"
+  printf '%s' "$CFG_WIFI_SSID" | LC_ALL=C grep -q '[[:cntrl:]]' && err "WIFI_SSID contains control characters"
+  if [ -n "$CFG_WIFI_PASSWORD" ]; then
+    printf '%s' "$CFG_WIFI_PASSWORD" | LC_ALL=C grep -qE '^[ -~]{8,63}$' \
+      || err "WIFI_PASSWORD must be 8-63 characters (letters, digits, symbols, spaces; no accents or emoji). Leave it empty for an open network."
+  fi
+  WIFI_COUNTRY=$(printf '%s' "$CFG_WIFI_COUNTRY" | tr 'a-z' 'A-Z')
+  case "$WIFI_COUNTRY" in
+    ''|[A-Z][A-Z]) ;;
+    *) err "WIFI_COUNTRY must be a 2-letter country code like US, IN, DE (or empty). Got: $CFG_WIFI_COUNTRY" ;;
+  esac
+  umask 077
+  {
+    echo "ctrl_interface=/run/wpa_supplicant"
+    echo "update_config=0"
+    [ -n "$WIFI_COUNTRY" ] && echo "country=$WIFI_COUNTRY"
+    echo "network={"
+    echo "  ssid=$(printf '%s' "$CFG_WIFI_SSID" | od -An -v -tx1 | tr -d ' \n')"
+    echo "  scan_ssid=1"
+    if [ -n "$CFG_WIFI_PASSWORD" ]; then
+      # WPA2 and WPA3 (and mixed-mode routers).
+      echo "  key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE"
+      echo "  psk=\"$CFG_WIFI_PASSWORD\""
+      echo "  sae_password=\"$CFG_WIFI_PASSWORD\""
+      echo "  ieee80211w=1"
+    else
+      echo "  key_mgmt=NONE"
+    fi
+    echo "}"
+  } > "$RUN/wifi.conf"
+  umask 022
+  printf '%s\n' "$CFG_WIFI_SSID" > "$RUN/wifi_ssid"
+fi
 
 # --- Validate ------------------------------------------------------------------
 [ -n "$CFG_MODEL" ] || err "MODEL is not set in tensoros.conf. Copy a .gguf file into the 'models' folder on the USB drive and set MODEL=models/<file>.gguf"

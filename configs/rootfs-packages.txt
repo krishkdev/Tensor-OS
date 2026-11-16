@@ -31,3 +31,9 @@ libstdc++6
 libgcc-s1
 libgomp1
 libssl3t64
+# Wi-Fi (Phase 3 step 4): WPA2/WPA3 client, regulatory database, diagnostics.
+# hostapd only runs in the simulated-radio self-test (test access point).
+wpasupplicant
+wireless-regdb
+iw
+hostapd

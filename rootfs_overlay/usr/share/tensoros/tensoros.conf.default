@@ -30,3 +30,13 @@ ALLOW_LAN=true
 # letters, digits, . _ ~ -).
 # WARNING: the API uses plain HTTP. Use it only on a network you trust.
 API_KEY=
+
+# Wi-Fi, used only when no network cable is connected. Leave WIFI_SSID empty to
+# use Ethernet only. WPA2 and WPA3 work; leave WIFI_PASSWORD empty for an open
+# network. WIFI_COUNTRY (optional) is your 2-letter country code, e.g. US, IN,
+# DE: it unlocks all the Wi-Fi channels allowed where you are.
+# Note: like everything on this drive, the password is readable by anyone who
+# has the USB stick.
+WIFI_SSID=
+WIFI_PASSWORD=
+WIFI_COUNTRY=

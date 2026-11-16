@@ -141,7 +141,8 @@ done
 NEEDED_CMDS="sh bash mount umount mountpoint awk sed grep cut tr head od cat cp mv rm mkdir touch ln
   date sleep basename df free pidof kill dmesg findfs blkid mknod insmod hostname ip udhcpc
   wget curl sha256sum runsvdir runsv sv svlogd setsid poweroff reboot
-  modprobe lspci lsusb xargs sort"
+  modprobe lspci lsusb xargs sort
+  wpa_supplicant wpa_cli iw hostapd"
 missing_cmds=""
 for c in $NEEDED_CMDS; do
   grep -Eq " \./usr/(s?bin)/$c( |$)" "$listing" || missing_cmds="$missing_cmds $c"

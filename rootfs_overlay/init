@@ -130,6 +130,13 @@ T_GPU=$(now)
 # finish enumerating after the first pass; the NVIDIA step gave them time.
 probe_hardware
 
+# Wi-Fi self-test (GRUB hotkey w, VMs only): two simulated Wi-Fi radios. The
+# network step runs a test access point on one and connects to it from the other.
+if has_opt tensoros.wifitest=1; then
+  modprobe mac80211_hwsim radios=2 2>>/tmp/probe.log
+  n=0; while [ ! -e /sys/class/net/wlan1 ] && [ "$n" -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
+fi
+
 # Only /init loads kernel modules. Without this, NVIDIA's libcuda runs the
 # program named in /proc/sys/kernel/modprobe ("modprobe nvidia") whenever the
 # driver isn't loaded, e.g. on a machine without an NVIDIA GPU, flooding the
@@ -141,26 +148,6 @@ echo /bin/false > /proc/sys/kernel/modprobe
 # here until reboot the kernel refuses to load any module, whoever asks. This
 # is one-way, and also hardens the appliance (no new kernel code after boot).
 echo 1 > /proc/sys/kernel/modules_disabled
-
-# --- Network -----------------------------------------------------------------
-ip link set lo up
-NET_STATUS="skipped"
-if ! has_opt tensoros.nonet=1; then
-  # Wired NICs can take a moment to appear and to get link.
-  n=0; while [ ! -e /sys/class/net/eth0 ] && [ "$n" -lt 20 ]; do sleep 0.25; n=$((n + 1)); done
-  if [ -e /sys/class/net/eth0 ]; then
-    ip link set eth0 up
-    if udhcpc -i eth0 -n -q -t 8 -T 2 -s /usr/share/udhcpc/default.script >/tmp/udhcpc.log 2>&1; then
-      NET_STATUS="eth0 $(ip -4 -o addr show eth0 | awk '{print $4}')"
-    else
-      NET_STATUS="eth0 DHCP FAILED (cable plugged in? see /tmp/udhcpc.log)"
-    fi
-  else
-    NET_STATUS="no eth0 found"
-  fi
-fi
-T_NET=$(now)
-LAN_IP=$(ip -4 -o addr show eth0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
 
 # --- USB data partition --------------------------------------------------------
 DATA_STATUS="not found (no partition labelled TENSOR_DATA)"
@@ -210,6 +197,109 @@ else
   CONFIG_STATUS="ERROR: $(cat /run/tensoros/error 2>/dev/null)"
   COMPUTE_STATUS="-"
 fi
+
+# --- Network -----------------------------------------------------------------
+# Wired first: every Ethernet port, USB Ethernet adapters, phone USB tethering
+# (usb0). Wi-Fi (WIFI_SSID in tensoros.conf) only if no cable has a link.
+# udhcpc keeps running in the background and renews the lease.
+ip link set lo up
+NET_STATUS="skipped"; NET_IF=""; NET_NOTES=""
+note() { NET_NOTES="${NET_NOTES:+$NET_NOTES; }$*"; }
+drv_of() { basename "$(readlink "/sys/class/net/$1/device/driver" 2>/dev/null)" 2>/dev/null; }
+wired_ifaces() {
+  for i in /sys/class/net/*; do
+    [ -e "$i/device" ] || continue                       # real hardware only
+    [ -e "$i/phy80211" ] || [ -e "$i/wireless" ] && continue
+    echo "${i##*/}"
+  done
+}
+wifi_ifaces() { for i in /sys/class/net/*; do [ -e "$i/phy80211" ] && echo "${i##*/}"; done; }
+dhcp_on() {   # dhcp_on <iface>: 0 once a lease is bound (udhcpc then stays in the background)
+  udhcpc -i "$1" -n -t 8 -T 2 -p "/run/udhcpc.$1.pid" -s /usr/share/udhcpc/default.script \
+    >"/tmp/udhcpc.$1.log" 2>&1
+}
+addr_of() { ip -4 -o addr show "$1" 2>/dev/null | awk '{print $4; exit}'; }
+
+wifi_test_ap() {   # tensoros.wifitest=1: test access point + DHCP server on the last radio
+  local ap
+  ap=$(wifi_ifaces | tail -1)
+  [ -n "$ap" ] || return 1
+  printf 'interface=%s\ndriver=nl80211\nssid=TensorOS-Test\nhw_mode=g\nchannel=6\nwpa=2\nwpa_passphrase=tensoros-test-pass\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\n' "$ap" > /tmp/hostapd.conf
+  hostapd -B /tmp/hostapd.conf >/tmp/hostapd.log 2>&1 || return 1
+  ip addr add 10.99.0.1/24 dev "$ap"
+  printf 'start 10.99.0.100\nend 10.99.0.150\ninterface %s\nlease_file /tmp/udhcpd.leases\noption subnet 255.255.255.0\noption router 10.99.0.1\noption dns 10.99.0.1\n' "$ap" > /tmp/udhcpd.conf
+  touch /tmp/udhcpd.leases
+  /usr/lib/tensoros/busybox udhcpd /tmp/udhcpd.conf
+  WIFI_AP_IF=$ap
+}
+
+wifi_connect() {   # wifi_connect <iface>: associate with WIFI_SSID, then DHCP
+  local w=$1 r t=0 state=""
+  # Unblock a soft-blocked radio (e.g. airplane mode left on); report a hardware switch.
+  for r in /sys/class/rfkill/rfkill*; do
+    [ "$(cat "$r/type" 2>/dev/null)" = wlan ] || continue
+    echo 0 > "$r/soft" 2>/dev/null
+    [ "$(cat "$r/hard" 2>/dev/null)" = 1 ] && { note "$w: Wi-Fi is switched off by a hardware switch or key"; return 1; }
+  done
+  ip link set "$w" up 2>/dev/null
+  wpa_supplicant -B -i "$w" -c /run/tensoros/wifi.conf -P "/run/wpa_supplicant.$w.pid" >/tmp/wpa_supplicant.log 2>&1 \
+    || { note "$w: wpa_supplicant failed (see /tmp/wpa_supplicant.log)"; return 1; }
+  while [ "$t" -lt 80 ]; do   # up to 20 s: scan + authenticate
+    state=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+    [ "$state" = COMPLETED ] && break
+    sleep 0.25; t=$((t + 1))
+  done
+  if [ "$state" != COMPLETED ]; then
+    note "Wi-Fi \"$(cat /run/tensoros/wifi_ssid)\" not joined (state ${state:-unknown}: wrong password, out of range, or the network name is wrong?)"
+    return 1
+  fi
+  dhcp_on "$w" || { note "Wi-Fi joined but DHCP got no address on $w"; return 1; }
+}
+
+if ! has_opt tensoros.nonet=1; then
+  WIRED=""
+  if has_opt tensoros.wifitest=1; then
+    note "wired network skipped (Wi-Fi self-test)"
+    wifi_test_ap || note "Wi-Fi self-test: test access point failed (see /tmp/hostapd.log)"
+  else
+    WIRED=$(wired_ifaces)
+  fi
+  for i in $WIRED; do ip link set "$i" up 2>/dev/null; done
+  # A cable needs 1-3 s to negotiate a link after the port comes up; wait up
+  # to 6 s for the first one, then try DHCP on every port that has a link.
+  UP=""
+  if [ -n "$WIRED" ]; then
+    t=0
+    while [ "$t" -lt 24 ]; do
+      UP=""
+      for i in $WIRED; do [ "$(cat "/sys/class/net/$i/carrier" 2>/dev/null)" = 1 ] && UP="$UP $i"; done
+      [ -n "$UP" ] && break
+      sleep 0.25; t=$((t + 1))
+    done
+    [ -n "$UP" ] || note "no cable connected ($(echo $WIRED | tr ' ' ','))"
+  fi
+  for i in $UP; do
+    if dhcp_on "$i"; then NET_IF=$i; NET_KIND="wired, $(drv_of "$i")"; break; fi
+    note "$i: link up but no DHCP answer (see /tmp/udhcpc.$i.log)"
+  done
+  if [ -z "$NET_IF" ]; then
+    WIFI=$(wifi_ifaces | grep -vx "${WIFI_AP_IF:-none}" | head -1)
+    if [ -z "$WIFI" ]; then
+      [ -n "$WIRED" ] || note "no network hardware with a driver found"
+    elif [ ! -f /run/tensoros/wifi.conf ]; then
+      note "Wi-Fi ($WIFI) available: set WIFI_SSID and WIFI_PASSWORD in tensoros.conf to use it"
+    elif wifi_connect "$WIFI"; then
+      NET_IF=$WIFI; NET_KIND="Wi-Fi \"$(cat /run/tensoros/wifi_ssid)\", $(drv_of "$WIFI")"
+    fi
+  fi
+  if [ -n "$NET_IF" ]; then
+    NET_STATUS="$NET_IF $(addr_of "$NET_IF") ($NET_KIND)"
+  else
+    NET_STATUS="NO NETWORK: $NET_NOTES"
+  fi
+fi
+T_NET=$(now)
+LAN_IP=$(addr_of "$NET_IF" | cut -d/ -f1)
 
 # --- Hardware summary + report ------------------------------------------------------
 # What we found, what we use, and what we can't use yet. The full report goes to
@@ -394,7 +484,23 @@ announce() {
 smoke_fail=0
 smoke() { echo "SMOKE: $*"; smoke_fail=1; }
 if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
-  case "$NET_STATUS" in eth0\ [0-9]*) ;; *) smoke "network failed: $NET_STATUS" ;; esac
+  [ -n "$LAN_IP" ] || smoke "network failed: $NET_STATUS"
+  if has_opt tensoros.wifitest=1; then
+    # Must have joined the simulated access point over WPA2 and got its DHCP lease.
+    case "$NET_IF $LAN_IP" in
+      wlan*" 10.99.0."*) echo "SMOKE: Wi-Fi OK: $NET_STATUS" ;;
+      *) smoke "Wi-Fi self-test: not connected through the test access point: $NET_STATUS" ;;
+    esac
+  fi
+  # DHCP must keep running so the lease is renewed (it used to exit after the first lease).
+  if [ -n "$NET_IF" ]; then
+    dpid=$(cat "/run/udhcpc.$NET_IF.pid" 2>/dev/null)
+    if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+      echo "SMOKE: DHCP client running on $NET_IF (renews the lease)"
+    else
+      smoke "DHCP client is not running on $NET_IF"
+    fi
+  fi
   grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null || smoke "no DNS server from DHCP"
   ip route | grep -q '^default ' || smoke "no default route"
   case "$OS_STATUS" in FAILED*) smoke "OS image: $OS_STATUS" ;; esac
@@ -452,11 +558,11 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
     [ "$(cat /proc/sys/kernel/modules_disabled)" = 1 ] || smoke "module loading is not locked after boot"
     # Hardware probe: the NIC driver is a module, so a working network means the
     # probe loaded it. Check that explicitly, plus the report on the USB.
-    nic_mod=$(basename "$(readlink /sys/class/net/eth0/device/driver/module 2>/dev/null)" 2>/dev/null)
+    nic_mod=$(basename "$(readlink "/sys/class/net/$NET_IF/device/driver/module" 2>/dev/null)" 2>/dev/null)
     if [ -n "$nic_mod" ] && grep -q "^$nic_mod " /proc/modules; then
-      echo "SMOKE: hardware probe loaded the network driver ($nic_mod); drivers: $DRIVERS"
+      echo "SMOKE: network driver is a module ($nic_mod); drivers: $DRIVERS"
     else
-      smoke "network driver was not loaded by the hardware probe (eth0 driver module: '${nic_mod:-none}')"
+      smoke "network driver was not loaded as a module ($NET_IF driver module: '${nic_mod:-none}')"
     fi
     grep -q '^nvidia' /proc/modules && [ ! -d /proc/driver/nvidia/gpus ] && smoke "NVIDIA module loaded without a GPU"
     if [ -n "$HW_REPORT" ] && grep -q '^== PCI devices' "/data/$HW_REPORT"; then

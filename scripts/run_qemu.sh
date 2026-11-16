@@ -19,7 +19,8 @@
 #   QEMU_MEM (default 1G; 6G with --usb, to fit the model), QEMU_CPUS (default 2; 4 with --usb),
 #   KERNEL_APPEND (extra cmdline, direct boot only), HOST_PORT (default 8080 -> guest 8080),
 #   SMOKE_TIMEOUT (default 120s; 900s with --usb), VERSION (default v0.1, picks the ISO)
-#   QEMU_CPU (default host; e.g. Westmere = no AVX, to test old CPUs)
+#   QEMU_CPU (default host; e.g. Westmere = no AVX, to test old CPUs),
+#   GRUB_KEY (--usb: menu hotkey, default z; w = Wi-Fi self-test)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -60,7 +61,7 @@ case "$MODE" in
            -device qemu-xhci,id=xhci
            -drive "if=none,id=usbstick,format=raw,file=$USBIMG"
            -device usb-storage,bus=xhci.0,drive=usbstick,removable=on)
-    HOTKEY=z
+    HOTKEY="${GRUB_KEY:-z}"   # w = Wi-Fi self-test (simulated radios)
     MEM_DEFAULT=6G; CPUS_DEFAULT=4; TIMEOUT_DEFAULT=900 ;;
   direct)
     [[ -f "$KERNEL" ]] || die "Missing $KERNEL; run scripts/01_build_kernel.sh"

@@ -168,7 +168,15 @@ Goal: boots on any modern 64-bit PC, uses the best AI hardware it finds, reports
    * Turing GSP firmware (`gsp_tu10x.bin`, `ucodes_tu10x.bin`, +29 MB) is shipped.
    * `tensor-compute` makes the GPU/CPU decision once, and both `/init` (banner) and `tensor-inferenced` use it. With `auto`, llama.cpp's own `--n-gpu-layers auto` fits as many layers as VRAM holds. The CPU fallback shows `>>> RUNNING ON CPU <<<` and the reason on the banner. The API-ready message shows the layers on the GPU and the CPU variant. `all`/`N>0` without a GPU refuse to start with a fix hint (verified in QEMU). State files: `/run/tensoros/compute`, `compute.actual`.
    * Not yet tested on a real GPU: the 4-arch CUDA backend, `-ngl auto` fitting, and Turing.
-4. **Network:** common Ethernet chips (Intel, Realtek 1G/2.5G, Broadcom), USB Ethernet adapters, phone USB tethering, then **Wi-Fi**.
+4. **Network:** common Ethernet chips (Intel, Realtek 1G/2.5G, Broadcom), USB Ethernet adapters, phone USB tethering, then **Wi-Fi**. ✅ Built and passing QEMU (2026-11-16):
+   * `/init` tries DHCP on every wired port with a link (Ethernet, USB adapters, `usb0` tethering). It waits up to 6 s for a cable. Only then does it use Wi-Fi.
+   * `udhcpc` now stays running and renews the lease (v0.2's one-shot `-q` never renewed). A renewal with the same address no longer flushes it.
+   * The data partition and config are read before the network.
+   * Wi-Fi: `WIFI_SSID` / `WIFI_PASSWORD` / `WIFI_COUNTRY` in `tensoros.conf` are validated by modeld. The SSID is written as hex and the password quoted, so no value can break `wifi.conf`. It is checked before the model, so a drive without a model still gets online. WPA2 and WPA3 (SAE), or an open network. Wi-Fi rfkill soft-blocks are lifted; a hardware switch is reported.
+   * Drivers (modules): iwlwifi, MT7921/MT7922, rtw88, rtw89, ath10k, brcmfmac. Firmware +65 MB uncompressed; SquashFS is 625 MB. Ubuntu `wpasupplicant`, `wireless-regdb`, `iw`, plus `hostapd` for the test.
+   * Failures are explained on the banner ("NO NETWORK: no cable connected (eth0); Wi-Fi … not joined (wrong password…)").
+   * Verified in QEMU with `mac80211_hwsim`: GRUB hotkey `w` (`GRUB_KEY=w scripts/run_qemu.sh --usb --smoke`) runs a test WPA2 access point plus a DHCP server on one simulated radio. TensorOS joins it from the other and passes the full API self-test.
+   * Not yet: ath11k/ath12k (Qualcomm Wi-Fi 6/7), wpa_supplicant/udhcpc under runit supervision (they're plain daemons), hotplugged USB network adapters after boot (modules are locked), and real Wi-Fi hardware.
 5. **Boot:** legacy BIOS on the USB, and **Secure Boot on** via Microsoft-signed shim + TensorOS key (MOK enrollment once). The Mi Notebook test showed Secure Boot is the #1 first-boot obstacle.
 6. **AMD and Intel GPUs via llama.cpp's Vulkan backend** (kernel graphics drivers + Mesa). May slip to Phase 4.
 Later, only if users ask: older NVIDIA (GTX 10, MX) via NVIDIA's closed driver.

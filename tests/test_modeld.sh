@@ -115,6 +115,29 @@ expect_err "semicolon in key" 'MODEL=models/good.gguf\nPORT;touch /tmp/tensoros-
 run_modeld 'MODEL=models/good.gguf\nAPI_KEY=$(touch${IFS}/tmp/tensoros-pwned)\n'
 [[ ! -e /tmp/tensoros-pwned ]] && ok "no injected command ever ran" || { bad "INJECTION EXECUTED"; rm -f /tmp/tensoros-pwned; }
 
+# --- Wi-Fi ---
+expect_ok "Wi-Fi WPA2/3" 'MODEL=models/good.gguf\nWIFI_SSID=My Home "5G"\nWIFI_PASSWORD=pa ss"wo#rd\\x\nWIFI_COUNTRY=in\n'
+W="$T/run/wifi.conf"
+# "My Home "5G"" in hex:
+grep -qx '  ssid=4d7920486f6d652022354722' "$W" && ok "SSID written as hex (quotes can't break the file)" || bad "SSID hex ($(grep ssid= "$W"))"
+grep -qxF '  psk="pa ss"wo#rd\x"' "$W" && grep -qx 'country=IN' "$W" && grep -q 'SAE' "$W" && ok "password, country (uppercased), WPA3" || bad "wifi.conf contents: $(cat "$W")"
+[[ "$(stat -c %a "$W")" == 600 ]] && ok "wifi.conf is mode 600" || bad "wifi.conf mode"
+[[ "$(cat "$T/run/wifi_ssid")" == 'My Home "5G"' ]] && ok "SSID kept for display" || bad "wifi_ssid"
+expect_ok "Wi-Fi open network" 'MODEL=models/good.gguf\nWIFI_SSID=CafeFree\n'
+grep -qx '  key_mgmt=NONE' "$T/run/wifi.conf" && ! grep -q psk "$T/run/wifi.conf" && ok "open network: no key" || bad "open network"
+expect_ok "no Wi-Fi configured" 'MODEL=models/good.gguf\nWIFI_SSID=\n'
+[[ ! -f "$T/run/wifi.conf" ]] && ok "no wifi.conf without WIFI_SSID" || bad "unexpected wifi.conf"
+expect_err "Wi-Fi password too short" 'MODEL=models/good.gguf\nWIFI_SSID=Home\nWIFI_PASSWORD=short\n' 'WIFI_PASSWORD must be'
+expect_err "Wi-Fi password without SSID" 'MODEL=models/good.gguf\nWIFI_PASSWORD=longenough123\n' 'WIFI_SSID'
+expect_err "Wi-Fi SSID too long" 'MODEL=models/good.gguf\nWIFI_SSID=123456789012345678901234567890123\n' 'too long'
+expect_err "Wi-Fi bad country" 'MODEL=models/good.gguf\nWIFI_SSID=Home\nWIFI_COUNTRY=USA\n' 'WIFI_COUNTRY'
+# A fresh drive without a model must still get online over Wi-Fi.
+expect_err "Wi-Fi set, model missing" 'MODEL=\nWIFI_SSID=Home\nWIFI_PASSWORD=longenough123\n' 'MODEL is not set'
+[[ -f "$T/run/wifi.conf" ]] && ok "Wi-Fi config written even when the model is missing" || bad "no wifi.conf when model missing"
+rm -f /tmp/tensoros-pwned
+run_modeld 'MODEL=models/good.gguf\nWIFI_SSID=$(touch /tmp/tensoros-pwned)\nWIFI_PASSWORD=`touch /tmp/tensoros-pwned`x\n'
+[[ ! -e /tmp/tensoros-pwned ]] && ok "no injection through Wi-Fi values" || { bad "INJECTION via Wi-Fi"; rm -f /tmp/tensoros-pwned; }
+
 # --- tensor-compute: GPU or CPU ---
 COMPUTE_SH="$REPO/rootfs_overlay/usr/lib/tensoros/tensor-compute"
 # run_compute <GPU_LAYERS> <gpu: yes|no> [force_cpu]  -> sets RC, OUT, NGL, COMPUTE

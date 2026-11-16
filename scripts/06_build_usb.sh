@@ -92,7 +92,13 @@ MTOOLS_SKIP_CHECK=1 mcopy -s -i "$mkfs_img" "$BOOTDIR"/* ::/
 test_data="$OUT/.data-test"
 rm -rf "$test_data"; cp -al "$DATADIR" "$test_data"
 rm "$test_data/tensoros.conf"
-sed "s|^GPU_LAYERS=.*|GPU_LAYERS=$TEST_GPU_LAYERS|" "$DATADIR/tensoros.conf" > "$test_data/tensoros.conf"
+# Wi-Fi settings for the simulated access point of the Wi-Fi self-test (GRUB
+# hotkey w). The normal self-test has them too, and must still pick the cable.
+sed -e "s|^GPU_LAYERS=.*|GPU_LAYERS=$TEST_GPU_LAYERS|" \
+    -e "s|^WIFI_SSID=.*|WIFI_SSID=TensorOS-Test|" \
+    -e "s|^WIFI_PASSWORD=.*|WIFI_PASSWORD=tensoros-test-pass|" \
+    "$DATADIR/tensoros.conf" > "$test_data/tensoros.conf"
+grep -q "^WIFI_SSID=TensorOS-Test$" "$test_data/tensoros.conf" || die "test config has no WIFI_SSID line (template changed?)"
 mke2fs -q -t ext4 -L TENSOR_DATA -d "$test_data" "$data_img" "${data_mb}M"
 rm -rf "$test_data"
 

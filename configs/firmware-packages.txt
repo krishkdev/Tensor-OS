@@ -4,3 +4,9 @@
 linux-firmware-realtek     # r8169 / RTL8125 (rtl_nic/*), r8152 USB Ethernet
 linux-firmware-misc        # Broadcom tg3 (tigon/*) and other Ethernet chips
 linux-firmware-intel-misc  # Intel Ethernet extras
+# Wi-Fi (Phase 3 step 4). Big downloads, but only the files the drivers name
+# are copied into the image.
+linux-firmware-intel-wireless     # iwlwifi
+linux-firmware-mediatek           # MT7921 / MT7922
+linux-firmware-qualcomm-wireless  # ath10k
+linux-firmware-broadcom-wireless  # brcmfmac
