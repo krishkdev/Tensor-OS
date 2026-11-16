@@ -17,6 +17,7 @@ S="$REPO_DIR/scripts"
 step() { log "=== $1"; shift; bash "$@" || die "step failed: $*"; }
 
 step "check host"            "$S/00_check_env.sh"
+step "Secure Boot key, shim" "$S/01a_secureboot.sh"
 step "kernel"                "$S/01_build_kernel.sh"
 step "kernel modules"        "$S/01b_stage_modules.sh"
 step "NVIDIA driver"         "$S/04_build_nvidia.sh"

@@ -46,7 +46,7 @@ The model is **never** baked into the OS image. OS and model update independentl
 * **Phase 2 Target Hardware (same laptop, booted from USB):**
   * GPU: **NVIDIA GeForce RTX 5050 Laptop** (Blackwell, compute capability 12.0 / `sm_120`, 8 GB VRAM). The AMD Radeon 760M iGPU drives the display; TensorOS uses the NVIDIA GPU for compute only.
   * Network: **Killer E2600 Gigabit Ethernet** (Realtek, `r8169` driver), connected by cable. Wi-Fi (MediaTek MT7922) is out of scope for Phase 2.
-  * Firmware: UEFI. Secure Boot must be turned off for testing (unsigned kernel).
+  * Firmware: UEFI. v0.2 needed Secure Boot off (unsigned kernel); from v0.3 the stick is signed (dev key, enrolled once per PC), so Secure Boot can stay on.
   * Boot media: 29 GB USB stick.
 * **Build Location:** The repo lives under `OneDrive\Desktop` on NTFS. **Never build there.** The kernel source has filenames that differ only by case, `/mnt/c` is slow from WSL2, and OneDrive would try to sync the build output. All build artifacts go on the WSL ext4 filesystem at `$BUILD_DIR` (default `~/tensoros-build`). Scripts can stay in the repo.
 * **Testing & Virtualization:** `qemu-system-x86_64` (and VirtualBox via `scripts/run_vbox.ps1`) for boot validation without rebooting the host. VMs can't test the GPU path, so GPU work is validated on the real laptop via USB boot. Everything that doesn't need the GPU (config parsing, partition discovery, supervision, API auth) must still be tested in QEMU first.
@@ -177,7 +177,14 @@ Goal: boots on any modern 64-bit PC, uses the best AI hardware it finds, reports
    * Failures are explained on the banner ("NO NETWORK: no cable connected (eth0); Wi-Fi … not joined (wrong password…)").
    * Verified in QEMU with `mac80211_hwsim`: GRUB hotkey `w` (`GRUB_KEY=w scripts/run_qemu.sh --usb --smoke`) runs a test WPA2 access point plus a DHCP server on one simulated radio. TensorOS joins it from the other and passes the full API self-test.
    * Not yet: ath11k/ath12k (Qualcomm Wi-Fi 6/7), wpa_supplicant/udhcpc under runit supervision (they're plain daemons), hotplugged USB network adapters after boot (modules are locked), and real Wi-Fi hardware.
-5. **Boot:** legacy BIOS on the USB, and **Secure Boot on** via Microsoft-signed shim + TensorOS key (MOK enrollment once). The Mi Notebook test showed Secure Boot is the #1 first-boot obstacle.
+5. **Boot:** legacy BIOS on the USB, and **Secure Boot on** via Microsoft-signed shim + TensorOS key (MOK enrollment once). The Mi Notebook test showed Secure Boot is the #1 first-boot obstacle. ⏳ Built 2026-11-16 (`01a_secureboot.sh`); Secure Boot self-test passes in QEMU:
+   * Chain: firmware → Ubuntu's Microsoft-signed shim (`BOOTX64.EFI`) → our GRUB (`grubx64.efi`, built with every module inside, menu in a memdisk, SBAT copied from Ubuntu's signed GRUB of the same version, includes `peimage` so shim checks the kernel) → kernel (`sbsign`) → modules. On a PC without the key, shim can't verify GRUB and opens MokManager: "Enroll key from disk" → `TensorOS-key.cer` (instructions in `SECURE-BOOT.txt` on the stick). No `fbx64.efi` (it would write boot entries into the PC's firmware).
+   * The kernel embeds the key and accepts only signed modules (`MODULE_SIG_FORCE`; NVIDIA's are signed in `04_build_nvidia.sh`), runs in lockdown integrity mode always, and has no kexec/hibernation. `/init` reports the state on the banner, `tensor status` and the hardware report.
+   * **Dev key only:** `$BUILD_DIR/keys/tensoros-dev.*`, never in the repo or on a stick. A release key (Phase 4) needs offline custody; PCs then re-enroll. The certificate must NOT carry the module-signing-only OID 1.3.6.1.4.1.2312.16.1.2 (shim refuses boot loaders signed with it).
+   * Not verified by signatures: the stage-1 initramfs and `rootfs.squashfs` (same as Ubuntu). dm-verity with the root hash in the signed kernel is the fix (Phase 6).
+   * QEMU: `SECURE_BOOT=1` (default; key pre-enrolled with virt-fw-vars), `0`, `nokey`, `tamper`; `FIRMWARE=bios`. Under WSL2, KVM crashes on SMM calls from a running kernel (nested-virt bug), so the Secure Boot self-test uses GRUB entry `y` (`efi=noruntime`).
+   * Legacy BIOS: GRUB `boot.img` in the MBR + `core.img` before partition 1; `write_usb.ps1` writes them.
+   * Not yet tested on real hardware, including MokManager on a real PC and the signed NVIDIA driver under lockdown.
 6. **AMD and Intel GPUs via llama.cpp's Vulkan backend** (kernel graphics drivers + Mesa). May slip to Phase 4.
 Later, only if users ask: older NVIDIA (GTX 10, MX) via NVIDIA's closed driver.
 
@@ -202,7 +209,7 @@ Original list:
 Others can download and use it:
 * Lite and Ready USB images from one build (see **Distribution**).
 * A published hardware compatibility list, built from users' hardware reports.
-* README with requirements (initially: NVIDIA RTX 20-series or newer, Ethernet, UEFI with Secure Boot off).
+* README with requirements (initially: NVIDIA RTX 20-series or newer, Ethernet or supported Wi-Fi, UEFI or legacy BIOS; Secure Boot on needs a one-time key enrollment).
 * License review before distributing anything: model licenses (Qwen/Mistral Apache 2.0 preferred for Ready), NVIDIA driver and CUDA redistribution terms, and the open-core decision.
 * (Build system decided early, in Phase 3 step 1: Ubuntu 24.04 packages via mmdebstrap.)
 

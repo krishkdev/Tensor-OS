@@ -17,6 +17,7 @@ KERNEL_BRANCH="${KERNEL_BRANCH:-linux-6.6.y}"
 KERNEL_REPO="${KERNEL_REPO:-https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git}"
 KSRC="$BUILD_DIR/linux"
 FRAGMENT="$REPO_DIR/configs/kernel.fragment"
+SB_KEY_PEM="${SB_KEY_DIR:-$BUILD_DIR/keys}/${SB_KEY_NAME:-tensoros-dev}.pem"
 
 [[ -f "$FRAGMENT" ]] || die "Missing $FRAGMENT"
 
@@ -58,6 +59,10 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   line="${line%$'\r'}"
   apply_fragment_line "$line"
 done < "$FRAGMENT"
+# Module signing key (key + certificate), from scripts/01a_secureboot.sh. The
+# kernel embeds its certificate and accepts only modules signed with it.
+[[ -f "$SB_KEY_PEM" ]] || die "Missing $SB_KEY_PEM; run scripts/01a_secureboot.sh"
+./scripts/config --set-str MODULE_SIG_KEY "$SB_KEY_PEM"
 
 make -s olddefconfig
 
@@ -92,5 +97,8 @@ cp arch/x86/boot/bzImage "$BUILD_DIR/bzImage"
 # Fresh every time, so modules dropped from the config don't linger.
 rm -rf "$BUILD_DIR/kmods"
 make -s modules_install INSTALL_MOD_PATH="$BUILD_DIR/kmods" INSTALL_MOD_STRIP=1 >/dev/null
+# modules_install strips, then signs. MODULE_SIG_FORCE refuses any unsigned one at boot.
+unsigned="$(find "$BUILD_DIR/kmods" -name '*.ko' -exec sh -c '[ -n "$(modinfo -F signer "$1")" ] || echo "$1"' _ {} \;)"
+[[ -z "$unsigned" ]] || die "Unsigned kernel modules: $unsigned"
 echo "$(make -s kernelrelease)" > "$BUILD_DIR/kernel.release"
 log "Done: $BUILD_DIR/bzImage ($(du -h "$BUILD_DIR/bzImage" | cut -f1)), config saved to $BUILD_DIR/kernel.config"

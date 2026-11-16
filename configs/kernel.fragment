@@ -35,6 +35,26 @@ CONFIG_HZ_1000=y
 # --- Loadable modules + PCIe (Phase 2 NVIDIA modules) ---
 CONFIG_MODULES=y
 CONFIG_MODULE_UNLOAD=y
+
+# --- Secure Boot (Phase 3 step 5) ---
+# Only modules signed with the TensorOS key load, Secure Boot on or off.
+# 01_build_kernel.sh sets CONFIG_MODULE_SIG_KEY to the key from 01a_secureboot.sh
+# (the key's path is per machine, so it's not in this file). The kernel signs its
+# own modules at modules_install; 04_build_nvidia.sh signs NVIDIA's.
+CONFIG_MODULE_SIG=y
+CONFIG_MODULE_SIG_FORCE=y
+CONFIG_MODULE_SIG_ALL=y
+CONFIG_MODULE_SIG_SHA256=y
+# Lockdown (integrity): even root can't change the running kernel (no /dev/mem,
+# no unsigned kexec, no hibernation image), so the signed boot chain means something.
+CONFIG_SECURITYFS=y
+CONFIG_SECURITY_LOCKDOWN_LSM=y
+CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y
+# CONFIG_LOCK_DOWN_KERNEL_FORCE_NONE is not set
+CONFIG_LOCK_DOWN_KERNEL_FORCE_INTEGRITY=y
+# An appliance never needs these:
+# CONFIG_KEXEC is not set
+# CONFIG_HIBERNATION is not set
 CONFIG_PCI=y
 CONFIG_PCIEPORTBUS=y
 

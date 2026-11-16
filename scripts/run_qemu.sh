@@ -21,6 +21,11 @@
 #   SMOKE_TIMEOUT (default 120s; 900s with --usb), VERSION (default v0.1, picks the ISO)
 #   QEMU_CPU (default host; e.g. Westmere = no AVX, to test old CPUs),
 #   GRUB_KEY (--usb: menu hotkey, default z; w = Wi-Fi self-test)
+#   SECURE_BOOT (--usb): 1 (default) = Secure Boot on, Microsoft keys, TensorOS key
+#                enrolled; 0 = off; nokey = on, key NOT enrolled: shim must refuse GRUB
+#                and open MokManager; tamper = on, kernel swapped for an unsigned one:
+#                GRUB must refuse it. --smoke checks the refusals too.
+#   FIRMWARE (--usb): uefi (default) or bios = legacy BIOS boot (SeaBIOS)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -30,6 +35,14 @@ ISO="$BUILD_DIR/tensoros-${VERSION:-v0.1}.iso"
 USBIMG="$BUILD_DIR/usb/tensoros-usb-test.img"
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS_TEMPLATE=/usr/share/OVMF/OVMF_VARS_4M.fd
+OVMF_SB_CODE=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+OVMF_SB_VARS=/usr/share/OVMF/OVMF_VARS_4M.ms.fd     # Microsoft keys enrolled, Secure Boot on
+SB_PY="$BUILD_DIR/secureboot/python"
+SB_KEY="${SB_KEY_DIR:-$BUILD_DIR/keys}/${SB_KEY_NAME:-tensoros-dev}"
+TENSOROS_MOK_OWNER=6e8f0b44-6a1b-4c43-9d2e-7c1f3a5b9e10   # owner GUID for the test MOK entry
+FIRMWARE="${FIRMWARE:-uefi}"
+SECURE_BOOT="${SECURE_BOOT:-1}"
+[[ "$FIRMWARE" == bios ]] && SECURE_BOOT=0
 
 SMOKE=0
 MODE=direct
@@ -54,15 +67,49 @@ case "$MODE" in
   usb)
     [[ -f "$USBIMG" ]] || die "Missing $USBIMG; run scripts/06_build_usb.sh"
     [[ -f "$OVMF_CODE" ]] || die "OVMF UEFI firmware not found (apt install ovmf)"
-    # Fresh UEFI variable store each run, so no stale boot entries.
-    cp "$OVMF_VARS_TEMPLATE" "$BUILD_DIR/OVMF_VARS.fd"
-    MEDIA=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
-           -drive "if=pflash,format=raw,file=$BUILD_DIR/OVMF_VARS.fd"
+    STICK="$USBIMG"
+    case "$SECURE_BOOT" in
+      0) # Fresh UEFI variable store each run, so no stale boot entries.
+         cp "$OVMF_VARS_TEMPLATE" "$BUILD_DIR/OVMF_VARS.fd"
+         FW=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
+             -drive "if=pflash,format=raw,file=$BUILD_DIR/OVMF_VARS.fd") ;;
+      1|nokey|tamper)
+         # Secure Boot on, with Microsoft's keys (like a store-bought PC). The
+         # secure-boot OVMF build needs SMM, which needs the q35 machine.
+         [[ -f "$OVMF_SB_CODE" && -f "$OVMF_SB_VARS" ]] || die "OVMF Secure Boot firmware not found (apt install ovmf)"
+         if [[ "$SECURE_BOOT" == nokey ]]; then
+           cp "$OVMF_SB_VARS" "$BUILD_DIR/OVMF_VARS.fd"
+         else
+           # TensorOS key already enrolled in shim's list (what MokManager does
+           # on a real PC's first boot), so the self-test runs unattended.
+           [[ -f "$SB_KEY.crt" && -d "$SB_PY" ]] || die "Missing $SB_KEY.crt or $SB_PY; run scripts/01a_secureboot.sh"
+           python3 -I -c 'import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); sys.argv[0] = "virt-fw-vars"; runpy.run_module("virt.firmware.vars", run_name="__main__")' \
+             "$SB_PY" -i "$OVMF_SB_VARS" -o "$BUILD_DIR/OVMF_VARS.fd" --add-mok "$TENSOROS_MOK_OWNER" "$SB_KEY.crt" >/dev/null 2>&1 \
+             || die "Couldn't enroll the TensorOS key into the OVMF variable store"
+         fi
+         FW=(-machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on
+             -drive "if=pflash,format=raw,readonly=on,file=$OVMF_SB_CODE"
+             -drive "if=pflash,format=raw,file=$BUILD_DIR/OVMF_VARS.fd")
+         if [[ "$SECURE_BOOT" == tamper ]]; then
+           # Same stick, but the kernel replaced by an unsigned copy: GRUB must refuse it.
+           STICK="$BUILD_DIR/usb/tamper-test.img"
+           cp --sparse=always "$USBIMG" "$STICK"
+           MTOOLS_SKIP_CHECK=1 mcopy -o -i "$STICK@@1M" "$KERNEL" ::/boot/bzImage
+         fi ;;
+      *) die "SECURE_BOOT must be 0, 1, nokey or tamper" ;;
+    esac
+    [[ "$FIRMWARE" == bios ]] && FW=()   # SeaBIOS, QEMU's default firmware
+    MEDIA=("${FW[@]}"
            -device qemu-xhci,id=xhci
-           -drive "if=none,id=usbstick,format=raw,file=$USBIMG"
-           -device usb-storage,bus=xhci.0,drive=usbstick,removable=on)
+           -drive "if=none,id=usbstick,format=raw,file=$STICK"
+           -device usb-storage,bus=xhci.0,drive=usbstick,removable=on,bootindex=0)
     HOTKEY="${GRUB_KEY:-z}"   # w = Wi-Fi self-test (simulated radios)
-    MEM_DEFAULT=6G; CPUS_DEFAULT=4; TIMEOUT_DEFAULT=900 ;;
+    # Secure Boot OVMF uses SMM; under WSL2's nested KVM, a running kernel's SMM
+    # calls crash QEMU. Entry y is z with efi=noruntime (the boot chain is still
+    # fully verified before Linux starts).
+    [[ "$SECURE_BOOT" != 0 && -z "${GRUB_KEY:-}" ]] && grep -qi microsoft /proc/version && HOTKEY=y
+    MEM_DEFAULT=6G; CPUS_DEFAULT=4; TIMEOUT_DEFAULT=900
+    [[ "$SECURE_BOOT" == nokey || "$SECURE_BOOT" == tamper ]] && TIMEOUT_DEFAULT=90 ;;
   direct)
     [[ -f "$KERNEL" ]] || die "Missing $KERNEL; run scripts/01_build_kernel.sh"
     [[ -f "$INITRD" ]] || die "Missing $INITRD; run scripts/02b_build_initramfs.sh"
@@ -124,7 +171,26 @@ else
 fi
 set -e
 
+if [[ "$MODE" == usb && ( "$SECURE_BOOT" == nokey || "$SECURE_BOOT" == tamper ) ]]; then
+  # Negative tests: the boot chain must stop before Linux starts.
+  if grep -aq 'EFI stub\|kernel -> /init' "$LOG"; then
+    die "Secure Boot test '$SECURE_BOOT': Linux started, but it must have been refused (see $LOG)"
+  fi
+  case "$SECURE_BOOT" in
+    nokey)  want='Security Violation\|Verification failed\|Shim UEFI key management' ;;
+    tamper) want='bad shim signature\|Security Violation\|load the kernel first' ;;
+  esac
+  if grep -aq "$want" "$LOG"; then
+    log "Secure Boot test '$SECURE_BOOT' PASSED: refused: $(grep -ao "$want" "$LOG" | head -1)"
+    exit 0
+  fi
+  die "Secure Boot test '$SECURE_BOOT': no refusal message found (see $LOG)"
+fi
+
 sed -n '/_____/,$p' "$LOG" | tr -d '\r' | grep -av '^\[ *[0-9.]*\] '
+if [[ "$MODE" == usb && "$SECURE_BOOT" == 1 ]] && ! grep -aq 'Secure Boot: on' "$LOG"; then
+  die "Booted, but TensorOS didn't report Secure Boot as on (see $LOG)"
+fi
 if grep -aq 'Kernel panic' "$LOG"; then
   die "Kernel panic during boot (see $LOG)"
 elif grep -aq 'TENSOROS_SMOKE_PASS' "$LOG"; then

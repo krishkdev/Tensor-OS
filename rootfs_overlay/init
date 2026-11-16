@@ -353,6 +353,24 @@ DRIVERS=$(cut -d' ' -f1 /proc/modules | sort | tr '\n' ' ')
 HW_STATUS="$N_PCI PCI + $N_USB USB devices; drivers loaded: ${DRIVERS:-none}"
 echo "$HW_STATUS" > /run/tensoros/hw_status
 
+# Secure Boot. The kernel's EFI stub records the firmware's state in boot_params
+# (byte 0x1ec: 3 = enabled, 2 = disabled). Lockdown and signed-only drivers are
+# always on (built into the kernel), with or without Secure Boot.
+mkdir -p /sys/kernel/security
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
+LOCKDOWN=$(sed -n 's/.*\[\(.*\)\].*/\1/p' /sys/kernel/security/lockdown 2>/dev/null)
+if [ ! -d /sys/firmware/efi ]; then
+  SB_STATUS="off (legacy BIOS boot)"
+else
+  case "$(od -An -tu1 -j 492 -N1 /sys/kernel/boot_params/data 2>/dev/null | tr -d ' ')" in
+    3) SB_STATUS="on (firmware verified shim -> GRUB -> kernel)" ;;
+    2) SB_STATUS="off in the firmware settings" ;;
+    *) SB_STATUS="unknown" ;;
+  esac
+fi
+SB_STATUS="$SB_STATUS; signed drivers only; lockdown ${LOCKDOWN:-off}"
+echo "$SB_STATUS" > /run/tensoros/secureboot
+
 write_hw_report() {
   local f=/run/tensoros/hardware.txt
   {
@@ -363,6 +381,7 @@ write_hw_report() {
     board="$(cat /sys/class/dmi/id/board_vendor 2>/dev/null) $(cat /sys/class/dmi/id/board_name 2>/dev/null)"
     [ -n "${board# }" ] && echo "board     : $board"
     echo "firmware  : $([ -d /sys/firmware/efi ] && echo UEFI || echo BIOS), $(cat /sys/class/dmi/id/bios_vendor 2>/dev/null) $(cat /sys/class/dmi/id/bios_version 2>/dev/null)"
+    echo "secure boot: $SB_STATUS"
     echo "CPU       : $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(grep -c '^processor' /proc/cpuinfo) threads"
     printf 'CPU flags :'
     for fl in sse4_2 avx avx2 fma f16c avx512f avx512_vnni avx_vnni; do
@@ -427,6 +446,7 @@ echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
 echo "  OS image        : $OS_STATUS"
 echo "  config          : $CONFIG_STATUS"
 echo "  SSH             : $SSH_STATUS"
+echo "  Secure Boot     : $SB_STATUS"
 case "$COMPUTE_STATUS" in
   CPU,*) # GPU_LAYERS=auto fell back to the CPU: make it impossible to miss.
          echo "  compute         : >>> RUNNING ON CPU <<< ${COMPUTE_STATUS#CPU, }"
@@ -582,6 +602,9 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
     # Module loading must be locked after boot (found on a real laptop with an
     # unsupported NVIDIA GPU, where libcuda kept calling modprobe directly).
     [ "$(cat /proc/sys/kernel/modules_disabled)" = 1 ] || smoke "module loading is not locked after boot"
+    [ "$LOCKDOWN" = integrity ] || smoke "kernel lockdown is '${LOCKDOWN:-off}', expected integrity"
+    [ "$(cat /sys/module/module/parameters/sig_enforce 2>/dev/null)" = Y ] || smoke "kernel accepts unsigned modules"
+    echo "SMOKE: Secure Boot: $SB_STATUS"
     # Hardware probe: the NIC driver is a module, so a working network means the
     # probe loaded it. Check that explicitly, plus the report on the USB.
     nic_mod=$(basename "$(readlink "/sys/class/net/$NET_IF/device/driver/module" 2>/dev/null)" 2>/dev/null)

@@ -8,7 +8,8 @@
 
   Full write (ERASES the whole drive):
     MBR partition table
-      1. FAT32 "TENSOROS"       boot partition: UEFI GRUB, kernel, initramfs
+      (before it: legacy BIOS boot code, from usb\bios)
+      1. FAT32 "TENSOROS"       boot partition: shim + signed GRUB, kernel, OS image
       2. exFAT "TENSOR_DATA"  rest of the drive: models/, tensoros.conf
   -UpdateOS: replace only the boot partition files on an existing TensorOS
   drive; models, tensoros.conf and the API key are kept.
@@ -65,12 +66,15 @@ if (-not $UsbDir) {
 }
 $bootSrc = Join-Path $UsbDir "boot"
 $dataSrc = Join-Path $UsbDir "data"
-foreach ($p in @("$bootSrc\EFI\BOOT\BOOTX64.EFI", "$bootSrc\boot\bzImage", "$bootSrc\boot\initramfs.cpio.gz", "$bootSrc\tensoros.id")) {
+$biosSrc = Join-Path $UsbDir "bios"
+foreach ($p in @("$bootSrc\EFI\BOOT\BOOTX64.EFI", "$bootSrc\EFI\BOOT\grubx64.efi", "$bootSrc\boot\bzImage",
+                 "$bootSrc\boot\initramfs.cpio.gz", "$bootSrc\tensoros.id", "$biosSrc\boot.img", "$biosSrc\core.img")) {
   if (-not (Test-Path $p)) { Die "Missing $p. Run scripts/06_build_usb.sh in WSL first." }
 }
 $bootMB = [int](Get-Content (Join-Path $UsbDir "boot-partition-mb"))
-# OS files verified byte-for-byte after copying (rootfs.squashfs from v0.3 on).
-$osFiles = @("boot\bzImage", "boot\initramfs.cpio.gz", "EFI\BOOT\BOOTX64.EFI", "tensoros\rootfs.squashfs") |
+# OS files verified byte-for-byte after copying.
+$osFiles = @("boot\bzImage", "boot\initramfs.cpio.gz", "EFI\BOOT\BOOTX64.EFI", "EFI\BOOT\grubx64.efi",
+             "EFI\BOOT\mmx64.efi", "TensorOS-key.cer", "tensoros\rootfs.squashfs") |
   Where-Object { Test-Path (Join-Path $bootSrc $_) }
 $version = (Get-Content "$bootSrc\tensoros.id" | Select-Object -First 1).Trim()
 
@@ -92,6 +96,37 @@ function Verify-Same($a, $b) {
   $ha = (Get-FileHash $a -Algorithm SHA256).Hash
   $hb = (Get-FileHash $b -Algorithm SHA256).Hash
   if ($ha -ne $hb) { Die "Verification failed: $b differs from $a" }
+}
+
+# Legacy BIOS boot code: the first 440 bytes of the drive's first sector (the
+# partition table after them is kept) and core.img in the unused gap between
+# that sector and partition 1. Writes only outside the partitions. If the gap
+# is too small, the drive still boots on UEFI PCs, just not on legacy BIOS.
+function Write-BiosBoot($number) {
+  $d = Get-Disk -Number $number
+  if ($d.LogicalSectorSize -ne 512) { Warn "Sector size $($d.LogicalSectorSize), not 512: skipping legacy BIOS boot code (UEFI boot works)."; return }
+  $bootImg = [IO.File]::ReadAllBytes((Join-Path $biosSrc "boot.img"))
+  $core = [IO.File]::ReadAllBytes((Join-Path $biosSrc "core.img"))
+  $coreLen = [int]([math]::Ceiling($core.Length / 512) * 512)
+  $first = (Get-Partition -DiskNumber $number | Sort-Object Offset | Select-Object -First 1).Offset
+  if ($first -lt 512 + $coreLen) { Warn "Only $first bytes before partition 1: skipping legacy BIOS boot code (UEFI boot works)."; return }
+  $padded = New-Object byte[] $coreLen
+  [Array]::Copy($core, $padded, $core.Length)
+  $fs = New-Object IO.FileStream("\\.\PhysicalDrive$number", [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+  try {
+    $mbr = New-Object byte[] 512
+    [void]$fs.Read($mbr, 0, 512)
+    if ($mbr[510] -ne 0x55 -or $mbr[511] -ne 0xAA) { Die "Disk $number has no valid MBR; not writing boot code." }
+    [Array]::Copy($bootImg, $mbr, 440)        # code only; disk signature + partition table stay
+    $fs.Position = 0; $fs.Write($mbr, 0, 512)
+    $fs.Position = 512; $fs.Write($padded, 0, $coreLen)
+    $fs.Flush()
+    $check = New-Object byte[] (512 + $coreLen)
+    $fs.Position = 0; [void]$fs.Read($check, 0, $check.Length)
+    for ($i = 0; $i -lt 440; $i++) { if ($check[$i] -ne $bootImg[$i]) { Die "BIOS boot code verification failed (MBR)." } }
+    for ($i = 0; $i -lt $coreLen; $i++) { if ($check[512 + $i] -ne $padded[$i]) { Die "BIOS boot code verification failed (core.img)." } }
+  } finally { $fs.Close() }
+  Log "Legacy BIOS boot code written (MBR + $coreLen bytes before partition 1)"
 }
 
 $volumes = Get-Partition -DiskNumber $DiskNumber -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue
@@ -126,9 +161,10 @@ if ($UpdateOS) {
   if ($answer -ne "UPDATE $DiskNumber") { Die "Cancelled." }
   $b = "$($bootVol.DriveLetter):\"
   Log "Replacing OS files on $b"
-  Remove-Item "$b\boot", "$b\EFI", "$b\tensoros", "$b\tensoros.id" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$b\boot", "$b\EFI", "$b\tensoros", "$b\tensoros.id", "$b\TensorOS-key.cer", "$b\SECURE-BOOT.txt" -Recurse -Force -ErrorAction SilentlyContinue
   Copy-Tree $bootSrc $b
   foreach ($f in $osFiles) { Verify-Same (Join-Path $bootSrc $f) (Join-Path $b $f) }
+  Write-BiosBoot $DiskNumber
   Log "Done: disk $DiskNumber now has $version. Models and tensoros.conf were not touched."
   exit 0
 }
@@ -192,7 +228,9 @@ Get-ChildItem (Join-Path $dataSrc "models") -File -ErrorAction SilentlyContinue 
   $dst = Join-Path $d "models\$($_.Name)"
   if ((Get-Item $dst).Length -ne $_.Length) { Die "Verification failed: $dst has the wrong size" }
 }
+Write-BiosBoot $DiskNumber
 
 Log "Done: disk $DiskNumber has $version."
 Log "  Boot partition: $b   Data partition: $d (edit tensoros.conf here)"
-Log "Next: eject the drive, boot the laptop from it (Secure Boot off), choose the USB in the boot menu."
+Log "Next: eject the drive, boot the PC from it (boot menu: often F12, F11, F8 or Esc)."
+Log "  Secure Boot on: the first boot on each PC asks to enroll the TensorOS key once ($b\SECURE-BOOT.txt)."

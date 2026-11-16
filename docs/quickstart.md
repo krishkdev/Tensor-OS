@@ -8,8 +8,13 @@ normal PC again.
 
 1. Plug the TensorOS USB stick into the PC and connect it to your network: an
    Ethernet cable, or Wi-Fi (see **Wi-Fi** below).
-2. Turn Secure Boot off in the PC's BIOS/UEFI settings (needed for now).
-3. Start the PC, open the boot menu (often F12, F11, F8 or Esc), and pick the USB stick.
+2. Start the PC, open the boot menu (often F12, F11, F8 or Esc), and pick the USB
+   stick. UEFI and older legacy-BIOS PCs both work.
+3. **Secure Boot on** (most PCs): the first boot on each PC asks you to trust the
+   TensorOS key once. A blue screen says *Verification failed*; press Enter, choose
+   **Enroll key from disk** → `TENSOROS` → `TensorOS-key.cer` → **Continue** →
+   **Yes** → **Reboot**, then boot the stick again. (Also in `SECURE-BOOT.txt` on the
+   stick.) With Secure Boot off this step doesn't appear.
 4. Wait for **TensorOS API ready**. The screen shows:
    * `URL`: e.g. `http://192.168.1.50:8080/v1`
    * `API key`: shown on the first boot only. It is also saved on the USB stick in

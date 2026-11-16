@@ -32,8 +32,10 @@ DL_DIR="$BUILD_DIR/dl"
 NV_SRC="$BUILD_DIR/nvidia-${NVIDIA_VERSION}"
 STAGE="$BUILD_DIR/nvidia-stage"
 LIBDIR_REL="usr/lib/x86_64-linux-gnu"
+SB_KEY_PEM="${SB_KEY_DIR:-$BUILD_DIR/keys}/${SB_KEY_NAME:-tensoros-dev}.pem"
 
 [[ -f "$KSRC/Module.symvers" ]] || die "Kernel not built with modules; run scripts/01_build_kernel.sh first"
+[[ -f "$SB_KEY_PEM" && -f "$KSRC/certs/signing_key.x509" ]] || die "No module signing key; run scripts/01a_secureboot.sh, then 01_build_kernel.sh"
 KREL="$(cat "$BUILD_DIR/kernel.release")"
 mkdir -p "$DL_DIR"
 
@@ -95,6 +97,13 @@ mkdir -p "$STAGE/lib/modules/$KREL/extra" "$STAGE/lib/firmware/nvidia/$NVIDIA_VE
 for m in nvidia nvidia-uvm; do
   install -m 0644 "$NV_SRC/kernel-open/$m.ko" "$STAGE/lib/modules/$KREL/extra/$m.ko"
   strip --strip-debug "$STAGE/lib/modules/$KREL/extra/$m.ko"
+  # Sign after stripping (stripping drops the signature). The kernel only loads
+  # modules signed with the key it was built with (CONFIG_MODULE_SIG_FORCE).
+  "$KSRC/scripts/sign-file" sha256 "$SB_KEY_PEM" "$KSRC/certs/signing_key.x509" \
+    "$STAGE/lib/modules/$KREL/extra/$m.ko" || die "Signing $m.ko failed"
+  ref="$(find "$BUILD_DIR/kmods" -name '*.ko' -print -quit)"
+  [[ -n "$ref" && "$(modinfo -F sig_key "$STAGE/lib/modules/$KREL/extra/$m.ko")" == "$(modinfo -F sig_key "$ref")" ]] \
+    || die "$m.ko is not signed with the kernel's key"
 done
 
 # GSP firmware + microcode images: the open modules can't run the GPU without them.

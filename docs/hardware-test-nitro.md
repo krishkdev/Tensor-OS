@@ -40,18 +40,25 @@ or another PC) for the LAN request.
 4. Note the API key: it's in `.tensoros\api_key` on the `TENSOR_DATA` drive (only
    shown on screen on the first boot after a full write).
 
-## 2. Prepare the laptop (only needed once; these are your actions)
+## 2. Prepare the laptop
 
-1. Suspend BitLocker for 3 reboots (Administrator PowerShell):
-   `manage-bde -protectors -disable C: -RebootCount 3`, and have the recovery key at
-   hand.
-2. In the Acer BIOS (F2): set a supervisor password if there isn't one, turn **Secure
-   Boot off**, then **save** and exit (F10).
-3. Plug in the Ethernet cable.
+Secure Boot can **stay on** (from v0.3 the stick is signed). No BIOS password and
+no BitLocker suspend are needed: Windows' own boot isn't changed. Still, have the
+BitLocker recovery key at hand, as for any USB boot.
+
+1. Plug in the Ethernet cable.
+2. If F12 doesn't show a boot menu: in the Acer BIOS (F2), Main tab, turn on
+   **F12 Boot Menu**, then save and exit (F10).
 
 ## 3. Boot TensorOS
 
 1. Power on, press **F12**, pick the USB stick.
+   * **First boot only:** a blue screen says *Verification failed* / *Security
+     Violation*. That's the Nitro meeting the TensorOS key. Press Enter, then in
+     MokManager: **Enroll key from disk** → the `TENSOROS` volume →
+     `TensorOS-key.cer` → **Continue** → **Yes** → **Reboot**. Press F12 again and
+     pick the stick. (Steps also in `SECURE-BOOT.txt` on the stick.)
+     **Photograph the blue screens** the first time: other testers will see them too.
 2. In the GRUB menu, wait 3 s (or press `g`).
 3. **Take a photo of the banner.** The lines that matter:
    * `hardware`: drivers loaded. Expect `r8169`, `mt7921e`, and the NVIDIA modules.
@@ -60,6 +67,8 @@ or another PC) for the LAN request.
    * `network`: `eth0 <ip> (wired, r8169)`.
    * `data partition`: `(exfat)`.
    * `compute`: `GPU: NVIDIA GeForce RTX 5050 ...`.
+   * `Secure Boot`: `on (firmware verified shim -> GRUB -> kernel); signed drivers only`.
+     This is the first real test of the signed NVIDIA driver with Secure Boot on.
 4. Wait for **"TensorOS API ready"**. Photograph that block. The `Compute :` line
    should say how many layers are on the GPU: all of them (e.g. `29/29`) for Qwen3 1.7B.
 
@@ -93,7 +102,7 @@ Optional:
 ## 5. Afterwards
 
 * Power off (`poweroff -f` in the shell, or hold the power button), remove the stick,
-  and Windows boots as before. BitLocker re-enables itself after the 3 reboots.
-  Turn Secure Boot back on in the BIOS if you want it.
+  and Windows boots as before. The enrolled TensorOS key stays in the laptop's
+  shim key list; it only matters to software signed with it (MokManager can delete it).
 * Plug the stick into Windows and send me `TENSOR_DATA\.tensoros\hardware\*.txt` (the
   hardware report) and `TENSOR_DATA\.tensoros\events.log`, plus the photos.

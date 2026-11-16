@@ -2,8 +2,11 @@
 # Phase 2: prepare everything that goes on a TensorOS USB drive.
 #
 #   -> $BUILD_DIR/usb/boot/   files for the FAT32 "TENSOROS" boot partition
-#        EFI/BOOT/BOOTX64.EFI  GRUB (UEFI, standalone, menu embedded)
+#        EFI/BOOT/BOOTX64.EFI  shim (Microsoft-signed) -> grubx64.efi (TensorOS-signed GRUB, menu embedded)
+#        TensorOS-key.cer, SECURE-BOOT.txt   key to enroll for Secure Boot, and how
 #        boot/bzImage, boot/initramfs.cpio.gz (stage 1), tensoros/rootfs.squashfs (the OS), tensoros.id
+#   -> $BUILD_DIR/usb/bios/   boot.img + core.img: legacy BIOS boot code, written to the
+#        drive's first sector and the gap before partition 1 (not files on a partition)
 #   -> $BUILD_DIR/usb/data/   initial contents of the "TENSOR_DATA" partition
 #        tensoros.conf, models/ (with the test model if WITH_MODEL=1)
 #   -> $BUILD_DIR/usb/tensoros-usb-test.img
@@ -32,12 +35,14 @@ OUT="$BUILD_DIR/usb"
 BOOTDIR="$OUT/boot"
 DATADIR="$OUT/data"
 TESTIMG="$OUT/tensoros-usb-test.img"
+SB="$BUILD_DIR/secureboot"
+SB_KEY="${SB_KEY_DIR:-$BUILD_DIR/keys}/${SB_KEY_NAME:-tensoros-dev}"
 
 [[ -f "$KERNEL" ]] || die "Missing $KERNEL; run scripts/01_build_kernel.sh"
 [[ -f "$INITRD" ]] || die "Missing $INITRD; run scripts/02b_build_initramfs.sh"
 [[ -f "$ROOTFS_IMG" ]] || die "Missing $ROOTFS_IMG; run scripts/02_build_rootfs.sh"
 [[ -d /usr/lib/grub/x86_64-efi ]] || die "UEFI GRUB not installed (sudo apt install grub-efi-amd64-bin)"
-for t in grub-mkstandalone mkfs.vfat mcopy mmd mke2fs sfdisk; do
+for t in grub-mkimage mkfs.vfat mcopy mmd mke2fs sfdisk; do
   command -v "$t" >/dev/null || die "$t not found (apt install grub-efi-amd64-bin dosfstools mtools e2fsprogs fdisk)"
 done
 
@@ -45,13 +50,74 @@ rm -rf "$OUT"
 mkdir -p "$BOOTDIR/EFI/BOOT" "$BOOTDIR/boot" "$DATADIR/models" "$DATADIR/.tensoros"
 
 # --- Boot partition contents ------------------------------------------------------------
-log "Building GRUB EFI image"
+# UEFI boot chain (works with Secure Boot on or off; see 01a_secureboot.sh):
+#   EFI/BOOT/BOOTX64.EFI  shim, signed by Microsoft
+#   EFI/BOOT/grubx64.efi  GRUB, signed with the TensorOS key (shim loads this name)
+#   EFI/BOOT/mmx64.efi    MokManager: shim opens it when GRUB's key isn't enrolled yet
+#   TensorOS-key.cer      the certificate users enroll there ("Enroll key from disk")
+# No fbx64.efi on purpose: shim's fallback would add boot entries to the PC's firmware.
+[[ -f "$SB/shimx64.efi" && -f "$SB/grub.sbat" ]] || die "Missing $SB; run scripts/01a_secureboot.sh"
+[[ -f "$SB_KEY.key" ]] || die "Missing signing key $SB_KEY.key; run scripts/01a_secureboot.sh"
+sign() {  # sign <in> <out>: Authenticode-sign an EFI binary with the TensorOS key, then check it
+  "$SB/bin/sbsign" --key "$SB_KEY.key" --cert "$SB_KEY.crt" --output "$2" "$1" >/dev/null 2>&1 || die "sbsign $1 failed"
+  "$SB/bin/sbverify" --cert "$SB_KEY.crt" "$2" >/dev/null 2>&1 || die "$2: signature doesn't verify"
+}
+
+log "Building GRUB EFI image (signed)"
 sed -e "s/@VERSION@/${VERSION}/g" -e 's/\r$//' "$REPO_DIR/configs/grub-usb.cfg" > "$OUT/grub.cfg"
-grub-mkstandalone -O x86_64-efi -o "$BOOTDIR/EFI/BOOT/BOOTX64.EFI" \
-  --modules="part_msdos part_gpt fat ext2 search search_fs_file linux normal echo serial terminal efi_gop all_video" \
-  --locales="" --themes="" --fonts="" \
-  "boot/grub/grub.cfg=$OUT/grub.cfg"
-cp "$KERNEL" "$BOOTDIR/boot/bzImage"
+# Every module is built into the image: with Secure Boot on, GRUB refuses to
+# load modules from disk. The menu is in a memdisk inside the signed image, so
+# it can't be swapped on the USB stick.
+rm -rf "$OUT/.memdisk"; mkdir -p "$OUT/.memdisk/boot/grub"
+cp "$OUT/grub.cfg" "$OUT/.memdisk/boot/grub/grub.cfg"
+tar -C "$OUT/.memdisk" -cf "$OUT/memdisk.tar" boot
+grub-mkimage -O x86_64-efi -o "$OUT/grubx64.unsigned.efi" -p '(memdisk)/boot/grub' \
+  -m "$OUT/memdisk.tar" --sbat "$SB/grub.sbat" \
+  memdisk tar part_msdos part_gpt fat ext2 search search_fs_file linux peimage normal \
+  configfile echo test serial terminal efi_gop all_video reboot halt efifwsetup
+# peimage: loads the kernel through shim, so a kernel signed with an enrolled
+# (MOK) key is accepted. Without it the firmware checks only its own key list
+# and refuses the kernel ("cannot load image").
+sign "$OUT/grubx64.unsigned.efi" "$BOOTDIR/EFI/BOOT/grubx64.efi"
+cp "$SB/shimx64.efi" "$BOOTDIR/EFI/BOOT/BOOTX64.EFI"
+cp "$SB/mmx64.efi" "$BOOTDIR/EFI/BOOT/mmx64.efi"
+cp "$SB_KEY.cer" "$BOOTDIR/TensorOS-key.cer"
+sed 's/$/\r/' > "$BOOTDIR/SECURE-BOOT.txt" <<EOF
+TensorOS and Secure Boot
+========================
+
+TensorOS boots with Secure Boot on. The first time it boots on a PC, that PC
+has to learn the TensorOS signing key once:
+
+1. Boot from this USB stick. A blue screen says "Verification failed" or
+   "Security Violation". Press Enter (OK).
+2. MokManager opens. Choose "Enroll key from disk".
+3. Choose the TENSOROS volume, then the file TensorOS-key.cer.
+4. Choose "Continue", then "Yes", then "Reboot".
+5. Boot from the USB stick again. From now on TensorOS boots directly.
+
+The key's SHA-1 fingerprint (MokManager can show it under "View key"):
+$(openssl x509 -inform DER -in "$SB_KEY.cer" -noout -fingerprint -sha1 | cut -d= -f2)
+
+To remove the key later: MokManager (or Linux "mokutil --delete") can delete it.
+With Secure Boot off, none of this is needed.
+EOF
+sign "$KERNEL" "$BOOTDIR/boot/bzImage"
+
+# Legacy BIOS boot (older PCs, or UEFI PCs in "CSM/Legacy" mode). BIOS reads the
+# first sector of the stick (boot.img, 440 bytes of code before the partition
+# table), which loads core.img from the gap before partition 1 (sectors 1-2047).
+# core.img has the same menu, so both paths boot the same files.
+log "Building GRUB BIOS image (legacy boot)"
+[[ -f /usr/lib/grub/i386-pc/boot.img ]] || die "BIOS GRUB not installed (sudo apt install grub-pc-bin)"
+mkdir -p "$OUT/bios"
+grub-mkimage -O i386-pc -o "$OUT/bios/core.img" -p '(memdisk)/boot/grub' -m "$OUT/memdisk.tar" \
+  biosdisk memdisk tar part_msdos fat ext2 search search_fs_file linux normal \
+  configfile echo test serial terminal reboot halt
+cp /usr/lib/grub/i386-pc/boot.img "$OUT/bios/boot.img"
+core_bytes=$(stat -c %s "$OUT/bios/core.img")
+(( core_bytes <= 2047 * 512 )) || die "core.img ($core_bytes bytes) doesn't fit before partition 1"
+rm -rf "$OUT/.memdisk" "$OUT/memdisk.tar" "$OUT/grubx64.unsigned.efi"
 cp "$INITRD" "$BOOTDIR/boot/initramfs.cpio.gz"
 mkdir -p "$BOOTDIR/tensoros"
 cp "$ROOTFS_IMG" "$BOOTDIR/tensoros/rootfs.squashfs"
@@ -121,6 +187,9 @@ start=$(( SECT + boot_sectors )), size=$data_sectors, type=83
 EOF
 dd if="$mkfs_img" of="$TESTIMG" bs=1M seek=$(( SECT / 2048 )) conv=notrunc,sparse status=none
 dd if="$data_img" of="$TESTIMG" bs=1M seek=$(( (SECT + boot_sectors) / 2048 )) conv=notrunc,sparse status=none
+# BIOS boot code: 440 bytes into the MBR (the partition table stays), core.img right after.
+dd if="$OUT/bios/boot.img" of="$TESTIMG" bs=440 count=1 conv=notrunc status=none
+dd if="$OUT/bios/core.img" of="$TESTIMG" bs=512 seek=1 conv=notrunc status=none
 rm -f "$mkfs_img" "$data_img"
 
 log "Done:"

@@ -56,6 +56,7 @@ cmd_status() {
   mountpoint -q "$DATA" && echo "USB data  : $(df -h "$DATA" | awk 'NR==2 {print $4 " free of " $2}')"
   echo "SSH       : $(cat "$RUN/ssh_status" 2>/dev/null || echo off)"
   echo "Hardware  : $(cat "$RUN/hw_status" 2>/dev/null)"
+  echo "SecureBoot: $(cat "$RUN/secureboot" 2>/dev/null)"
 }
 
 cmd_logs() {
