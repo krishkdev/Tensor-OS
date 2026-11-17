@@ -1,0 +1,24 @@
+#!/bin/sh
+# tensor-ready: watch the inference server (tensor-ready.service, restarts
+# with it). When the API is up and nobody has noted it yet, record what it
+# actually runs on (layers on the GPU from llama-server's log, the CPU code
+# variant mapped into the process) in /run/tensoros/compute.actual, and the
+# first time the API was ready in boot_times. The same job /init's announce
+# did on the stage-1 base.
+RUN=/run/tensoros
+. /usr/lib/tensoros/tensor-svc
+
+while true; do
+  port=$(sed -n "s/^PORT='\(.*\)'\$/\1/p" "$RUN/runtime.env" 2>/dev/null)
+  if [ -n "$port" ] && [ ! -s "$RUN/compute.actual" ] \
+     && [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$port/health")" = 200 ]; then
+    grep -q '^api_ready ' "$RUN/boot_times" 2>/dev/null || echo "api_ready $(cut -d' ' -f1 /proc/uptime)" >> "$RUN/boot_times"
+    off=$(infer_log -n 2000 2>/dev/null | grep -o 'offloaded [0-9]*/[0-9]* layers to GPU' | tail -1 | awk '{print $2}')
+    pid=$(pidof llama-server | awk '{print $1}')
+    cpu=""
+    [ -n "$pid" ] && cpu=$(grep -o 'libggml-cpu-[a-z0-9_]*\.so' "/proc/$pid/maps" 2>/dev/null | head -1 | sed 's/libggml-cpu-//; s/\.so//')
+    echo "$(cat "$RUN/compute" 2>/dev/null) | layers on GPU ${off:-0} | CPU variant ${cpu:-?}" > "$RUN/compute.actual"
+    echo ready > "$RUN/inferenced.state"
+  fi
+  sleep 3
+done

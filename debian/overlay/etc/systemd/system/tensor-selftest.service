@@ -1,0 +1,15 @@
+[Unit]
+Description=TensorOS self-test (only with tensoros.smoke=api on the kernel command line)
+ConditionKernelCommandLine=tensoros.smoke=api
+After=tensor-boot.service tensor-inferenced.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/tensoros/tensor-selftest
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=multi-user.target

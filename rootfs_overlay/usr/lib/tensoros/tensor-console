@@ -153,7 +153,7 @@ while true; do
       w|W)   printf '\e[2J\e[H\e[?25h'; echo "Wi-Fi setup"; echo
              trap - INT; tensor wifi; trap '' INT; pause; printf '\e[2J' ;;
       c|C)   printf '\e[2J\e[H\e[?25h'; trap - INT; tensor chat; trap '' INT; printf '\e[2J' ;;
-      l|L)   printf '\e[2J\e[H\e[?25h'; less +G "$RUN/log/inferenced/current"; printf '\e[2J' ;;
+      l|L)   printf '\e[2J\e[H\e[?25h'; . /usr/lib/tensoros/tensor-svc; infer_log | less +G; printf '\e[2J' ;;
       b|B)   printf '\e[2J\e[H\e[?25h'; less "$RUN/boot-screen.txt"; printf '\e[2J' ;;
       r|R)   if confirm "Restart the inference server (re-reads tensoros.conf)?"; then tensor restart; pause; fi
              printf '\e[2J' ;;

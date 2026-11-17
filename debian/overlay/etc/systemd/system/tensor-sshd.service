@@ -1,0 +1,9 @@
+[Unit]
+Description=TensorOS SSH (dropbear, key login only)
+# Started by tensor-boot only when ssh/authorized_keys on the data partition has a key.
+After=tensor-boot.service
+
+[Service]
+ExecStart=/usr/lib/tensoros/tensor-sshd
+Restart=always
+RestartSec=5

@@ -1,0 +1,196 @@
+#!/bin/sh
+# tensor-boot: TensorOS's start-up checks on the Debian base (tensor-boot.service).
+# Debian's kernel and udev have already loaded the drivers for this machine, and
+# fstab mounted the data partition. This script does the TensorOS part, in the
+# order the stage-1 /init did, and writes the same status files under
+# /run/tensoros, so tensor status, the status screen and tensor-inferenced work
+# unchanged:
+#   GPU (NVIDIA, then AMD/Intel through Vulkan) -> Secure Boot -> data partition
+#   -> tensoros.conf (tensor-modeld) -> Wi-Fi profile -> GPU or CPU (tensor-compute)
+#   -> SSH -> network status -> hardware report -> boot screen text
+RUN=/run/tensoros
+mkdir -p "$RUN"
+now() { cut -d' ' -f1 /proc/uptime; }
+has_opt() { case " $(cat /proc/cmdline) " in *" $1 "*) return 0 ;; esac; return 1; }
+echo "tensor_boot_start $(now)" > "$RUN/boot_times"
+
+# --- GPU -------------------------------------------------------------------------
+# GPU drivers load asynchronously; give udev a moment to finish.
+udevadm settle -t 15 2>/dev/null
+if has_opt tensoros.nogpu=1; then
+  GPU_STATUS="not used: CPU only was chosen in the boot menu"
+  touch "$RUN/force_cpu"
+elif ls /proc/driver/nvidia/gpus/* >/dev/null 2>&1; then
+  GPU_STATUS=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -1)
+  GPU_STATUS=${GPU_STATUS:-"NVIDIA driver loaded, nvidia-smi failed"}
+elif lspci -n 2>/dev/null | awk '$2 ~ /^03/ && $3 ~ /^10de:/' | grep -q .; then
+  GPU_STATUS="NVIDIA GPU found, but no NVIDIA driver is loaded (the Debian base gets its NVIDIA driver in D2)"
+else
+  GPU_STATUS="no NVIDIA GPU found"
+fi
+echo "$GPU_STATUS" > "$RUN/gpu_status"
+
+# AMD / Intel through Vulkan (the same detection as stage 1): index|type|vendor|name
+: > "$RUN/vulkan_devices"; VK_STATUS=""
+if has_opt tensoros.vulkantest=1; then
+  echo /usr/share/tensoros/vulkan-test/lvp_icd.json > "$RUN/vk_driver_files"
+  touch "$RUN/vulkantest"
+fi
+vk_gpu() { for c in /sys/class/drm/card*/device/driver; do
+  case "$(basename "$(readlink "$c" 2>/dev/null)")" in amdgpu|i915|xe) return 0 ;; esac; done; return 1; }
+if ! has_opt tensoros.nogpu=1 && { vk_gpu || [ -f "$RUN/vulkantest" ]; }; then
+  [ -f "$RUN/vk_driver_files" ] && export VK_DRIVER_FILES="$(cat "$RUN/vk_driver_files")"
+  vulkaninfo --summary 2>/dev/null | tr -d '\r' | awk '
+    /^GPU[0-9]+:/  { idx = $1; sub(/^GPU/, "", idx); sub(/:$/, "", idx) }
+    /vendorID/     { v = $3 }
+    /deviceType/   { t = tolower($3); sub(/^physical_device_type_/, "", t) }
+    /deviceName/   { n = $0; sub(/^[^=]*= */, "", n); gsub(/\|/, "/", n); print idx "|" t "|" v "|" n }
+  ' > "$RUN/vulkan_devices"
+  unset VK_DRIVER_FILES
+  VK_STATUS=$(awk -F'|' '{ t = ($2 == "discrete_gpu") ? "graphics card" : ($2 == "integrated_gpu") ? "integrated" : $2
+                           s = s (s == "" ? "" : ", ") $4 " (" t ")" } END { print s }' "$RUN/vulkan_devices")
+fi
+echo "$VK_STATUS" > "$RUN/vk_status"
+echo "gpu_done $(now)" >> "$RUN/boot_times"
+
+# --- Secure Boot --------------------------------------------------------------------
+# Debian's kernel turns lockdown on by itself when Secure Boot is on.
+LOCKDOWN=$(sed -n 's/.*\[\(.*\)\].*/\1/p' /sys/kernel/security/lockdown 2>/dev/null)
+# mokutil asks the firmware (needs UEFI runtime services); the kernel's EFI stub
+# also records the state at boot in boot_params (byte 0x1ec: 3 = on, 2 = off),
+# which works even with efi=noruntime.
+sb=$(mokutil --sb-state 2>/dev/null)
+case "$sb" in
+  *enabled*|*disabled*) ;;
+  *) case "$(od -An -tu1 -j 492 -N1 /sys/kernel/boot_params/data 2>/dev/null | tr -d ' ')" in
+       3) sb=enabled ;; 2) sb=disabled ;; esac ;;
+esac
+if [ ! -d /sys/firmware/efi ]; then SB_STATUS="off (legacy BIOS boot)"
+else case "$sb" in
+  *enabled*)  SB_STATUS="on (firmware verified shim -> GRUB -> kernel, all signed by Debian)" ;;
+  *disabled*) SB_STATUS="off in the firmware settings" ;;
+  *)          SB_STATUS="unknown" ;;
+esac; fi
+SB_STATUS="$SB_STATUS; lockdown ${LOCKDOWN:-none}"
+echo "$SB_STATUS" > "$RUN/secureboot"
+
+# --- Data partition (mounted by fstab) ---------------------------------------------
+if mountpoint -q /data; then
+  DATA_STATUS="$(findmnt -n -o SOURCE /data) ($(findmnt -n -o FSTYPE /data)) on /data, $(df -h /data | awk 'NR==2{print $4}') free"
+  mkdir -p /data/.tensoros
+else
+  DATA_STATUS="not found (no partition labelled TENSOR_DATA)"
+fi
+echo "$DATA_STATUS" > "$RUN/data_status"
+echo "data_done $(now)" >> "$RUN/boot_times"
+
+# --- tensoros.conf ------------------------------------------------------------------
+if /usr/lib/tensoros/tensor-modeld >/tmp/modeld.log 2>&1; then
+  . "$RUN/runtime.env"
+  CONFIG_STATUS="OK: $MODEL_NAME (port $PORT, context $CONTEXT, GPU_LAYERS $GPU_LAYERS, LAN $ALLOW_LAN)"
+else
+  CONFIG_STATUS="ERROR: $(cat "$RUN/error" 2>/dev/null)"
+fi
+echo "$CONFIG_STATUS" > "$RUN/config_status"
+
+# --- Wi-Fi from tensoros.conf -> a NetworkManager profile ---------------------------
+# tensor-modeld validated WIFI_* and wrote wifi.conf (wpa_supplicant format) and
+# wifi_ssid. NetworkManager gets the same network as a profile, so it connects
+# whenever no cable is in use. The profile lives in RAM (read-only system); it's
+# recreated from tensoros.conf on every boot.
+if [ -s "$RUN/wifi_ssid" ] && command -v nmcli >/dev/null; then
+  ssid=$(cat "$RUN/wifi_ssid")
+  psk=$(sed -n 's/^[[:space:]]*psk="\(.*\)"$/\1/p' "$RUN/wifi.conf" 2>/dev/null | head -1)
+  country=$(sed -n 's/^country=//p' "$RUN/wifi.conf" 2>/dev/null)
+  [ -n "$country" ] && iw reg set "$country" 2>/dev/null
+  nmcli connection delete tensoros-wifi >/dev/null 2>&1
+  if [ -n "$psk" ]; then
+    nmcli connection add type wifi con-name tensoros-wifi ifname '*' ssid "$ssid" \
+      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" connection.autoconnect yes >/dev/null 2>&1
+  else
+    nmcli connection add type wifi con-name tensoros-wifi ifname '*' ssid "$ssid" connection.autoconnect yes >/dev/null 2>&1
+  fi
+fi
+
+# --- GPU or CPU ---------------------------------------------------------------------
+if [ -f "$RUN/config.ok" ]; then
+  if why=$(/usr/lib/tensoros/tensor-compute); then
+    COMPUTE_STATUS=$(cat "$RUN/compute")
+  else
+    COMPUTE_STATUS="REFUSED: $why"   # e.g. GPU_LAYERS=all without a usable GPU
+  fi
+else
+  COMPUTE_STATUS="not decided (configuration error)"
+fi
+
+# --- SSH: only when the user put a key on the data partition -------------------------
+SSH_STATUS="off (to turn it on, put your public key in ssh/authorized_keys on the USB data partition)"
+if mountpoint -q /data; then
+  if [ ! -d /data/ssh ]; then
+    mkdir -p /data/ssh
+    printf '%s\r\n' "Put your SSH public key (e.g. the contents of id_ed25519.pub) in a file" \
+      "named authorized_keys in this folder, one key per line, then reboot." \
+      "Then: ssh root@<TensorOS IP>. Password login is disabled." > /data/ssh/README.txt
+  fi
+  N_KEYS=$(tr -d '\r' < /data/ssh/authorized_keys 2>/dev/null | grep -cE '^(ssh-|ecdsa-|sk-)')
+  if [ "${N_KEYS:-0}" -gt 0 ]; then
+    SSH_STATUS="on, $N_KEYS key(s)"
+    systemctl --no-block start tensor-sshd.service
+  fi
+fi
+echo "$SSH_STATUS" > "$RUN/ssh_status"
+
+# --- Network (NetworkManager does it; wait briefly so the status is meaningful) ----------
+nm-online -q -t 20 2>/dev/null
+/usr/lib/tensoros/tensor-netstatus
+echo "network_done $(now)" >> "$RUN/boot_times"
+
+# --- Hardware summary and report (no serial numbers, MAC or IP addresses) ------------------
+N_PCI=$(ls /sys/bus/pci/devices | wc -l)
+DRIVERS=$(for d in /sys/class/net/*/device/driver /sys/class/drm/card*/device/driver; do basename "$(readlink "$d" 2>/dev/null)" 2>/dev/null; done | sort -u | tr '\n' ' ')
+echo "$N_PCI PCI devices; network/GPU drivers: ${DRIVERS:-none}" > "$RUN/hw_status"
+if mountpoint -q /data; then
+  name=$(printf '%s %s' "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" \
+         | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | sed 's/^_//; s/_$//' | cut -c1-80)
+  mkdir -p /data/.tensoros/hardware
+  {
+    echo "TensorOS hardware report"
+    echo "generated : $(date -u '+%Y-%m-%d %H:%M UTC') (machine clock)"
+    echo "TensorOS  : $(cat /etc/tensoros-release) | kernel $(uname -r)"
+    echo "machine   : $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) $(cat /sys/class/dmi/id/product_name 2>/dev/null)"
+    echo "firmware  : $([ -d /sys/firmware/efi ] && echo UEFI || echo BIOS), $(cat /sys/class/dmi/id/bios_vendor 2>/dev/null) $(cat /sys/class/dmi/id/bios_version 2>/dev/null)"
+    echo "secure boot: $SB_STATUS"
+    echo "CPU       : $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(grep -c '^processor' /proc/cpuinfo) threads"
+    echo "RAM       : $(awk '/^MemTotal/ {printf "%.1f GB", $2/1048576}' /proc/meminfo)"
+    echo "GPU       : $GPU_STATUS"
+    [ -n "$VK_STATUS" ] && echo "Vulkan GPU: $VK_STATUS"
+    echo "network   : $(sed -E 's/ ?[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]+)?//g' "$RUN/net_status")"
+    echo
+    echo "== Not usable by TensorOS yet"
+    echo "(nothing)"
+    echo
+    echo "== PCI devices (lspci -nnk)"; lspci -nnk 2>&1
+    echo; echo "== USB devices (lsusb)"; lsusb 2>&1
+  } > "/data/.tensoros/hardware/${name:-unknown}.txt" 2>/dev/null
+  HW_REPORT=".tensoros/hardware/${name:-unknown}.txt"
+fi
+
+# --- Boot screen text (the status screen shows it again on 'b') ------------------------------
+{
+  cat /etc/tensoros-banner 2>/dev/null
+  echo "  $(cat /etc/tensoros-release) | kernel $(uname -r)"
+  echo "  hardware        : $(cat "$RUN/hw_status")"
+  echo "  GPU             : $GPU_STATUS"
+  [ -n "$VK_STATUS" ] && echo "  AMD/Intel GPU   : $VK_STATUS"
+  echo "  network         : $(cat "$RUN/net_status")"
+  echo "  data partition  : $DATA_STATUS"
+  echo "  config          : $CONFIG_STATUS"
+  echo "  SSH             : $SSH_STATUS"
+  echo "  Secure Boot     : $SB_STATUS"
+  echo "  compute         : $COMPUTE_STATUS"
+  [ -n "$HW_REPORT" ] && echo "  hardware report : $HW_REPORT on the USB data partition"
+} > "$RUN/boot-screen.txt"
+cat "$RUN/boot-screen.txt"
+echo "banner $(now)" >> "$RUN/boot_times"
+[ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') boot: $(cat /etc/tensoros-release), $COMPUTE_STATUS" >> /data/.tensoros/events.log
+exit 0

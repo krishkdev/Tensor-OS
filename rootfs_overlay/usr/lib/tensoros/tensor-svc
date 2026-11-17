@@ -1,0 +1,21 @@
+# tensor-svc: start/stop the inference server and read its log, the same way
+# on both TensorOS bases. Source it (POSIX sh).
+#   stage-1 appliance: runit (/run/service/...), log in /run/tensoros/log/...
+#   Debian base:       systemd (tensor-inferenced.service), log in the journal
+if [ -d /run/systemd/system ]; then
+  svc_start()   { systemctl start   tensor-inferenced.service; }
+  svc_stop()    { systemctl stop    tensor-inferenced.service; }
+  svc_restart() { systemctl restart tensor-inferenced.service; }
+  infer_log()   { journalctl -q -o cat --no-pager -u tensor-inferenced.service "$@"; }   # [-f] [-n N]
+else
+  svc_start()   { sv start   /run/service/tensor-inferenced; }
+  svc_stop()    { sv stop    /run/service/tensor-inferenced; }
+  svc_restart() { sv restart /run/service/tensor-inferenced; }
+  infer_log() {
+    case "$1" in
+      -f) tail -n 50 -f /run/tensoros/log/inferenced/current ;;
+      -n) tail -n "$2" /run/tensoros/log/inferenced/current ;;
+      *)  cat /run/tensoros/log/inferenced/current ;;
+    esac
+  }
+fi

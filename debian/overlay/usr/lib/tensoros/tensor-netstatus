@@ -1,0 +1,33 @@
+#!/bin/sh
+# tensor-netstatus: write /run/tensoros/net_status, lan_ip, net_if from what
+# NetworkManager has set up. Called by tensor-boot and on every network change
+# (NetworkManager dispatcher). Same format as stage 1: "eth0 192.168.1.5/24 (wired, r8169)".
+RUN=/run/tensoros
+mkdir -p "$RUN"
+drv_of() { basename "$(readlink "/sys/class/net/$1/device/driver" 2>/dev/null)" 2>/dev/null; }
+
+dev=$(ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i+1); exit}}')
+if [ -n "$dev" ]; then
+  addr=$(ip -4 -o addr show "$dev" 2>/dev/null | awk '{print $4; exit}')
+  if [ -e "/sys/class/net/$dev/phy80211" ]; then
+    ssid=$(nmcli -t -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)
+    ssid=$(nmcli -t -g 802-11-wireless.ssid connection show "$ssid" 2>/dev/null || echo "$ssid")
+    kind="Wi-Fi \"$ssid\", $(drv_of "$dev")"
+  else
+    kind="wired, $(drv_of "$dev")"
+  fi
+  echo "$dev $addr ($kind)" > "$RUN/net_status"
+  echo "${addr%/*}" > "$RUN/lan_ip"
+  echo "$dev" > "$RUN/net_if"
+else
+  # Say why, per device: "no cable connected (eth0); Wi-Fi wlan0 not connected".
+  why=$(nmcli -t -f DEVICE,TYPE,STATE device status 2>/dev/null | awk -F: '
+    $2 == "ethernet" && $3 == "unavailable" { s = s (s ? "; " : "") "no cable connected (" $1 ")" }
+    $2 == "ethernet" && $3 != "unavailable" && $3 != "unmanaged" { s = s (s ? "; " : "") $1 ": " $3 }
+    $2 == "wifi" { s = s (s ? "; " : "") "Wi-Fi " $1 " " $3 }
+    END { print s }')
+  [ -n "$(nmcli -t -f TYPE device status 2>/dev/null | grep -x wifi)" ] \
+    && why="$why; press w on the status screen (or run: tensor wifi) to set up Wi-Fi"
+  echo "NO NETWORK: ${why:-no network hardware with a driver found}" > "$RUN/net_status"
+  : > "$RUN/lan_ip"; : > "$RUN/net_if"
+fi

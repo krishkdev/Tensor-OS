@@ -1,0 +1,15 @@
+[Unit]
+Description=TensorOS: hardware, settings, model and compute check
+# The data partition (tensoros.conf, models) and NetworkManager (Wi-Fi from
+# tensoros.conf) first. Missing either is reported, not fatal.
+After=data.mount NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/tensoros/tensor-boot
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

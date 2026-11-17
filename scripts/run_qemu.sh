@@ -24,7 +24,9 @@
 #   SECURE_BOOT (--usb): 1 (default) = Secure Boot on, Microsoft keys, TensorOS key
 #                enrolled; 0 = off; nokey = on, key NOT enrolled: shim must refuse GRUB
 #                and open MokManager; tamper = on, kernel swapped for an unsigned one:
-#                GRUB must refuse it. --smoke checks the refusals too.
+#                GRUB must refuse it. --smoke checks the refusals too. ms = on, only
+#                Microsoft's keys, nothing enrolled, and it must boot normally (the
+#                Debian base: Debian's signed chain needs no enrollment).
 #   FIRMWARE (--usb): uefi (default) or bios = legacy BIOS boot (SeaBIOS)
 #   USB_IMAGE (--usb): the stick to boot (default: the test image from 06_build_usb.sh)
 
@@ -74,11 +76,12 @@ case "$MODE" in
          cp "$OVMF_VARS_TEMPLATE" "$BUILD_DIR/OVMF_VARS.fd"
          FW=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
              -drive "if=pflash,format=raw,file=$BUILD_DIR/OVMF_VARS.fd") ;;
-      1|nokey|tamper)
+      1|nokey|tamper|ms)
          # Secure Boot on, with Microsoft's keys (like a store-bought PC). The
          # secure-boot OVMF build needs SMM, which needs the q35 machine.
          [[ -f "$OVMF_SB_CODE" && -f "$OVMF_SB_VARS" ]] || die "OVMF Secure Boot firmware not found (apt install ovmf)"
-         if [[ "$SECURE_BOOT" == nokey ]]; then
+         if [[ "$SECURE_BOOT" == nokey || "$SECURE_BOOT" == ms ]]; then
+           # Only Microsoft's keys, nothing enrolled: what a store-bought PC has.
            cp "$OVMF_SB_VARS" "$BUILD_DIR/OVMF_VARS.fd"
          else
            # TensorOS key already enrolled in shim's list (what MokManager does
@@ -97,7 +100,7 @@ case "$MODE" in
            cp --sparse=always "$USBIMG" "$STICK"
            MTOOLS_SKIP_CHECK=1 mcopy -o -i "$STICK@@1M" "$KERNEL" ::/boot/bzImage
          fi ;;
-      *) die "SECURE_BOOT must be 0, 1, nokey or tamper" ;;
+      *) die "SECURE_BOOT must be 0, 1, ms, nokey or tamper" ;;
     esac
     [[ "$FIRMWARE" == bios ]] && FW=()   # SeaBIOS, QEMU's default firmware
     MEDIA=("${FW[@]}"
@@ -189,7 +192,7 @@ if [[ "$MODE" == usb && ( "$SECURE_BOOT" == nokey || "$SECURE_BOOT" == tamper ) 
 fi
 
 sed -n '/_____/,$p' "$LOG" | tr -d '\r' | grep -av '^\[ *[0-9.]*\] '
-if [[ "$MODE" == usb && "$SECURE_BOOT" == 1 ]] && ! grep -aq 'Secure Boot: on' "$LOG"; then
+if [[ "$MODE" == usb && ( "$SECURE_BOOT" == 1 || "$SECURE_BOOT" == ms ) ]] && ! grep -aq 'Secure Boot: on' "$LOG"; then
   die "Booted, but TensorOS didn't report Secure Boot as on (see $LOG)"
 fi
 if grep -aq 'Kernel panic' "$LOG"; then

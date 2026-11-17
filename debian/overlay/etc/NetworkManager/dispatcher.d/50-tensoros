@@ -1,0 +1,4 @@
+#!/bin/sh
+# NetworkManager calls this on every network change: keep TensorOS's status
+# files (tensor status, the status screen) current.
+exec /usr/lib/tensoros/tensor-netstatus

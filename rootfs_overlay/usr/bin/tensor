@@ -66,11 +66,11 @@ cmd_status() {
 }
 
 cmd_logs() {
-  log=$RUN/log/inferenced/current
+  . /usr/lib/tensoros/tensor-svc
   case "$1" in
-    -f) exec tail -n 30 -f "$log" ;;
+    -f) infer_log -f ;;
     events) need_data; exec tail -n 50 "$DATA/.tensoros/events.log" ;;
-    '') exec tail -n 50 "$log" ;;
+    '') infer_log -n 50 ;;
     *) die "usage: tensor logs [-f] [events]" ;;
   esac
 }
@@ -107,7 +107,7 @@ cmd_restart() {
   /usr/lib/tensoros/tensor-modeld >/dev/null 2>&1 || die "$(cat "$RUN/error" 2>/dev/null)"
   why=$(/usr/lib/tensoros/tensor-compute) || echo "warning: $why"
   rm -f "$RUN/inferenced.error" "$RUN/inferenced.last_error" "$RUN/compute.actual"
-  sv restart /run/service/tensor-inferenced >/dev/null
+  . /usr/lib/tensoros/tensor-svc; svc_restart >/dev/null
   echo "Inference server restarting with $(env_get MODEL_NAME) on $(cat "$RUN/compute" 2>/dev/null). Watch it with: tensor status"
   echo "(Network changes apply on the next boot; for Wi-Fi now: tensor wifi.)"
 }
@@ -218,13 +218,25 @@ conf_set() {   # conf_set KEY VALUE: replace or add KEY=VALUE (values passed as 
     { print $0 cr }
     END { if (!done) print k "=" v cr }' "$CONF" > "$CONF.new" && mv "$CONF.new" "$CONF"
 }
-wifi_iface() { . /usr/lib/tensoros/tensor-net; wifi_ifaces | head -1; }
+# Two bases: the Debian base has NetworkManager (nmcli does the connecting); the
+# stage-1 appliance drives wpa_supplicant itself (tensor-net). Same commands either way.
+have_nm() { [ -d /run/systemd/system ] && nmcli -t general status >/dev/null 2>&1; }
+wifi_iface() {
+  if have_nm; then nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2 == "wifi" {print $1; exit}'
+  else . /usr/lib/tensoros/tensor-net; wifi_ifaces | head -1; fi
+}
 
 cmd_wifi_status() {
   w=$(wifi_iface)
   [ -n "$w" ] || { echo "No Wi-Fi hardware with a driver on this machine."; return 1; }
-  ssid=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^ssid=//p')
-  state=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+  if have_nm; then
+    state=$(nmcli -t -g GENERAL.STATE device show "$w" 2>/dev/null | grep -q '^100' && echo COMPLETED)
+    ssid=$(nmcli -t -g GENERAL.CONNECTION device show "$w" 2>/dev/null)
+    [ -n "$ssid" ] && ssid=$(nmcli -t -g 802-11-wireless.ssid connection show "$ssid" 2>/dev/null)
+  else
+    ssid=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^ssid=//p')
+    state=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+  fi
   addr=$(ip -4 -o addr show "$w" 2>/dev/null | awk '{print $4; exit}')
   echo "Wi-Fi     : $w ($(basename "$(readlink "/sys/class/net/$w/device/driver" 2>/dev/null)"))"
   if [ "$state" = COMPLETED ]; then echo "Connected : \"$ssid\" ${addr:-(no address yet)}"; else echo "Connected : no"; fi
@@ -237,9 +249,22 @@ cmd_wifi_scan() {
   [ -n "$w" ] || die "no Wi-Fi hardware with a driver on this machine"
   . /usr/lib/tensoros/tensor-net
   echo "Scanning on $w..." >&2
-  wifi_scan "$w" > /tmp/wifi-scan.txt || die "scan failed ($NET_NOTES)"
+  if have_nm; then
+    # "SIGNAL:SECURITY:SSID" (SSID last, so colons in a name can't confuse the split)
+    nmcli -t --escape no -f SIGNAL,SECURITY,SSID device wifi list ifname "$w" --rescan yes 2>/dev/null | awk '
+      { sig = $0; sub(/:.*/, "", sig); rest = substr($0, length(sig) + 2)
+        sec = rest; sub(/:.*/, "", sec); ssid = substr(rest, length(sec) + 2)
+        if (ssid == "") next
+        kind = (sec ~ /802\.1X/) ? "enterprise" : (sec == "" || sec == "--") ? "open" : "password"
+        if (!(ssid in best) || sig + 0 > best[ssid] + 0) { best[ssid] = sig; k[ssid] = kind } }
+      END { for (s in best) print best[s] "|" k[s] "|" s }' | sort -t'|' -k1,1nr > /tmp/wifi-scan.txt
+  else
+    wifi_scan "$w" > /tmp/wifi-scan.txt || die "scan failed ($NET_NOTES)"
+  fi
   [ -s /tmp/wifi-scan.txt ] || { echo "No networks found."; return 1; }
-  awk -F'|' '{ b = ($1 >= -55) ? "####" : ($1 >= -67) ? "### " : ($1 >= -78) ? "##  " : "#   "
+  # Signal: dBm (negative, wpa_supplicant) or percent (positive, NetworkManager).
+  awk -F'|' '{ if ($1 > 0) b = ($1 >= 75) ? "####" : ($1 >= 50) ? "### " : ($1 >= 25) ? "##  " : "#   "
+               else      b = ($1 >= -55) ? "####" : ($1 >= -67) ? "### " : ($1 >= -78) ? "##  " : "#   "
                s = ($2 == "enterprise") ? "needs a username: not supported yet" : ($2 == "open") ? "open" : "password"
                printf "%3d  %s  %-32s %s\n", NR, b, substr($3, 1, 32), s }' /tmp/wifi-scan.txt
 }
@@ -268,8 +293,30 @@ wifi_apply() {   # wifi_apply SSID PASSWORD COUNTRY: save, validate, connect now
     return 0
   fi
   w=$(wifi_iface)
-  . /usr/lib/tensoros/tensor-net
   echo "Connecting $w to \"$1\"..."
+  if have_nm; then
+    # The same profile tensor-boot makes from tensoros.conf on every boot.
+    [ -n "$3" ] && iw reg set "$3" 2>/dev/null
+    nmcli connection delete tensoros-wifi >/dev/null 2>&1
+    if [ -n "$2" ]; then
+      nmcli connection add type wifi con-name tensoros-wifi ifname '*' ssid "$1" \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$2" connection.autoconnect yes >/dev/null 2>&1
+    else
+      nmcli connection add type wifi con-name tensoros-wifi ifname '*' ssid "$1" connection.autoconnect yes >/dev/null 2>&1
+    fi
+    if out=$(nmcli --wait 30 connection up tensoros-wifi ifname "$w" 2>&1); then
+      /usr/lib/tensoros/tensor-netstatus
+      ip=$(ip -4 -o addr show "$w" | awk '{print $4; exit}')
+      echo "Connected: $ip. The API is at http://${ip%/*}:$(api_port)/v1"
+      echo "$(date '+%Y-%m-%d %H:%M:%S') Wi-Fi set up on the machine: \"$1\" ($ip)" >> "$DATA/.tensoros/events.log" 2>/dev/null
+      return 0
+    fi
+    /usr/lib/tensoros/tensor-netstatus
+    echo "Not connected: $(echo "$out" | tail -1) (wrong password, out of range, or the network name is wrong?)" >&2
+    echo "The setting is saved; check the password and try again (tensor wifi)." >&2
+    return 1
+  fi
+  . /usr/lib/tensoros/tensor-net
   wifi_stop "$w"
   if wifi_connect "$w"; then
     ip=$(addr_of "$w")

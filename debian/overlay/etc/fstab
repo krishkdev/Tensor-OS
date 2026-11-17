@@ -1,0 +1,4 @@
+# The USB data partition (models, tensoros.conf), found by its label: exFAT on
+# real drives, ext4 on the QEMU test image. nofail: TensorOS still boots (and
+# says so) without it. The OS itself is a read-only image (live-boot).
+LABEL=TENSOR_DATA  /data  auto  rw,noatime,nofail,x-systemd.device-timeout=15s  0  0

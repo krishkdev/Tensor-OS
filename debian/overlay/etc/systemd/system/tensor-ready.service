@@ -1,0 +1,11 @@
+[Unit]
+Description=TensorOS: note when the API is ready, and what it runs on
+After=tensor-inferenced.service
+
+[Service]
+ExecStart=/usr/lib/tensoros/tensor-ready
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

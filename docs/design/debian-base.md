@@ -1,6 +1,29 @@
 # Plan: moving TensorOS onto a Debian 13 base
 
-Status: **decided 2026-11-17, not started.** Context: CLAUDE.md "Long-term vision"
+Status: **decided 2026-11-17. D1 built and passing in QEMU (2026-11-17);** D2–D5 not started.
+
+### D1 result (2026-11-17)
+* Build: `bash scripts/debian/build_all.sh` (`scripts/debian/10_rootfs.sh` →
+  `$BUILD_DIR/debian/filesystem.squashfs` + Debian's kernel and live-boot
+  initramfs; `20_usb.sh` → boot files + `tensoros-debian-test.img`). Rootfs build ~2 min.
+* Debian's packages are verified end to end: the host's Ubuntu apt → Ubuntu's
+  `debian-archive-keyring` (Debian 12 keys) → Debian 12's updated keyring with the
+  Debian 13 keys (`scripts/debian/common.sh`). mmdebstrap runs apt as a mapped
+  user that can't read `~`, so it gets a world-readable copy of the (public) keys.
+* QEMU, **Secure Boot on with only Microsoft's keys (`SECURE_BOOT=ms`): boots
+  with no enrollment**, lockdown integrity. Self-test passes: live-boot read-only
+  image + RAM overlay, no failed systemd units, NetworkManager DHCP, data
+  partition, API key checks, chat, crash recovery by systemd, `tensor status /
+  chat / logs / pull / bench`, SSH key login. Secure Boot off passes too.
+* Kernel 6.12.117 (Debian 13), systemd 257. SquashFS 1009 MB (stage 1: 719 MB;
+  the difference is mostly whole firmware packages, to trim later). RAM after boot
+  with the model loaded: 1424 MB used (stage 1: ~1170 MB). API ready ~24 s after
+  kernel start in QEMU.
+* The `tensor` tools are shared with stage 1 through `tensor-svc` (runit or
+  systemd) and an nmcli path in `tensor wifi`.
+* Not yet: Wi-Fi tested through NetworkManager (the simulated-radio test isn't
+  ported), the status screen checked on a VM screen, exFAT on a real stick, real
+  hardware, legacy BIOS (open decision), the NVIDIA kernel modules (D2). Context: CLAUDE.md "Long-term vision"
 (an AI-first OS with a GUI) and the base decision recorded there.
 
 ## 1. The decision and why

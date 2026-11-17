@@ -18,7 +18,7 @@
 #          --quick (tiny sizes, for the self-test; numbers are meaningless).
 
 RUN=/run/tensoros
-SV=/run/service/tensor-inferenced
+. /usr/lib/tensoros/tensor-svc   # svc_start/svc_stop: runit or systemd
 REPS=5; REQUESTS=20; PP=512; TG=128; MAXTOK=128; QUICK=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -100,7 +100,7 @@ PROMPT_N=$(awk 'NR == 1 {print $2}' /tmp/bench.api); GEN_N=$(awk 'NR == 1 {print
 
 # --- 3. Memory without the model, then llama-bench --------------------------------------
 say "3/5 stopping the inference server; memory without a model (10 s)"
-sv stop "$SV" >/dev/null 2>&1
+svc_stop >/dev/null 2>&1
 t=0; while pidof llama-server >/dev/null && [ "$t" -lt 30 ]; do sleep 1; t=$((t + 1)); done
 sleep 2
 set -- $(mem_sample); B_RAM_USED=$1; B_RAM_AVAIL=$2; B_VRAM=$3
@@ -117,7 +117,7 @@ LB=$(jq -r '.[] | [(if .n_gen > 0 then "tg\(.n_gen)" else "pp\(.n_prompt)" end),
 # --- 4. Model load time -------------------------------------------------------------------
 say "5/5 starting the inference server again (model load time)"
 t0=$(cut -d' ' -f1 /proc/uptime)
-sv start "$SV" >/dev/null 2>&1
+svc_start >/dev/null 2>&1
 wait_api 900 && LOAD=$(awk -v a="$t0" -v b="$(cut -d' ' -f1 /proc/uptime)" 'BEGIN {printf "%.1f", b - a}') || LOAD="failed (see tensor logs)"
 
 # --- 5. Report --------------------------------------------------------------------------

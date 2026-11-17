@@ -1,0 +1,14 @@
+[Unit]
+Description=TensorOS inference server (llama-server, OpenAI-compatible API)
+After=tensor-boot.service
+Requires=tensor-boot.service
+
+[Service]
+ExecStart=/usr/lib/tensoros/tensor-inferenced
+# Crashes are restarted (acceptance #8); errors that can't fix themselves make
+# tensor-inferenced wait 5 minutes before exiting, so this doesn't spin.
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

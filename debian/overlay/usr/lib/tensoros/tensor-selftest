@@ -1,0 +1,129 @@
+#!/bin/sh
+# tensor-selftest: the automated self-test on the Debian base (tensor-selftest.service,
+# only with tensoros.smoke=api on the kernel command line). The same checks as the
+# stage-1 smoke test, printed as "SMOKE: ..." lines, then TENSOROS_SMOKE_PASS or
+# TENSOROS_SMOKE_FAIL, then power off. scripts/run_qemu.sh reads the serial console.
+RUN=/run/tensoros
+fail=0
+smoke() { echo "SMOKE: $*"; fail=1; }
+ok() { echo "SMOKE: $*"; }
+. /usr/lib/tensoros/tensor-svc
+
+wait_api() {   # wait_api <seconds>
+  t=0; while [ "$t" -lt "$1" ]; do
+    [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$PORT/health")" = 200 ] && return 0
+    sleep 2; t=$((t + 2))
+  done; return 1
+}
+
+[ -f "$RUN/runtime.env" ] && . "$RUN/runtime.env"
+PORT=${PORT:-8080}
+
+# --- System ----------------------------------------------------------------------------
+ok "TensorOS: $(cat /etc/tensoros-release), kernel $(uname -r), systemd $(systemctl --version | awk 'NR==1 {print $2}')"
+failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
+[ -z "$failed" ] && ok "no failed systemd units" || smoke "failed systemd units: $failed"
+ok "Secure Boot: $(cat "$RUN/secureboot")"
+case "$(cat /proc/cmdline)" in *boot=live*) ;; *) smoke "not booted through live-boot" ;; esac
+findmnt -n -o FSTYPE / | grep -q overlay && ok "root is the read-only image + RAM overlay ($(findmnt -n -o SOURCE /run/live/medium 2>/dev/null))" \
+  || smoke "root filesystem is not the live overlay: $(findmnt -n -o FSTYPE,SOURCE /)"
+
+# --- Network (NetworkManager) ----------------------------------------------------------------
+LAN_IP=$(cat "$RUN/lan_ip" 2>/dev/null)
+[ -n "$LAN_IP" ] && ok "network: $(cat "$RUN/net_status")" || smoke "network failed: $(cat "$RUN/net_status")"
+ip route | grep -q '^default ' || smoke "no default route"
+grep -q '^nameserver ' /etc/resolv.conf 2>/dev/null || smoke "no DNS server"
+
+# --- Data partition, config ----------------------------------------------------------------------
+mountpoint -q /data && ok "data partition: $(cat "$RUN/data_status")" || smoke "data partition not mounted"
+[ -f "$RUN/config.ok" ] || smoke "config invalid: $(cat "$RUN/config_status")"
+
+# --- API ------------------------------------------------------------------------------------------
+if wait_api 600; then
+  KEY=$(cat "$RUN/api_key")
+  api() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$@" "http://127.0.0.1:$PORT/v1/models"; }
+  [ "$(api)" = 401 ] || smoke "API answered WITHOUT the API key"
+  [ "$(api -H 'Authorization: Bearer wrong-key-0000000000')" = 401 ] || smoke "API accepted a WRONG API key"
+  [ "$(api -H "Authorization: Bearer $KEY")" = 200 ] || smoke "API rejected the correct API key"
+  curl -s -m 300 -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+    -d '{"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16}' \
+    "http://127.0.0.1:$PORT/v1/chat/completions" > /tmp/chat.json
+  grep -q '"choices"' /tmp/chat.json && ok "chat reply: $(head -c 200 /tmp/chat.json)" || smoke "chat completion failed: $(head -c 200 /tmp/chat.json)"
+
+  # Where it ran, as tensor-ready recorded it (CPU variant detected at runtime).
+  t=0; while [ ! -s "$RUN/compute.actual" ] && [ "$t" -lt 30 ]; do sleep 1; t=$((t + 1)); done
+  ok "compute: $(cat "$RUN/compute.actual" 2>/dev/null)"
+  grep -q 'CPU variant [a-z0-9_]*$' "$RUN/compute.actual" && ! grep -q 'CPU variant ?$' "$RUN/compute.actual" \
+    || smoke "llama-server did not load a CPU backend variant"
+  if [ ! -d /proc/driver/nvidia/gpus ] && [ "$GPU_LAYERS" = auto ] && ! grep -q '^CPU, because no GPU' "$RUN/compute"; then
+    smoke "GPU_LAYERS=auto without a GPU did not report the CPU fallback"
+  fi
+
+  # Acceptance #8: kill llama-server hard; systemd must bring the API back.
+  old=$(pidof llama-server)
+  kill -9 $old 2>/dev/null
+  sleep 3
+  if wait_api 300 && new=$(pidof llama-server) && [ "$new" != "$old" ]; then
+    ok "crash recovery OK (pid $old killed, now $new; restarted by systemd)"
+  else
+    smoke "API did not come back after kill -9"
+  fi
+
+  # The tensor command.
+  tensor status > /tmp/status.txt 2>&1 && grep -q 'API.*ready' /tmp/status.txt \
+    && ok "tensor status OK" || smoke "tensor status: $(head -c 200 /tmp/status.txt)"
+  reply=$(printf 'Say hi in one word. /no_think\n/exit\n' | tensor chat 2>&1 | tr '\r' '\n')
+  echo "$reply" | grep -q '^ai> ' && ok "tensor chat OK" || smoke "tensor chat failed: $(echo "$reply" | tail -3 | tr '\n' ' ')"
+  n=$(tensor logs 2>/dev/null | wc -l)
+  [ "$n" -gt 0 ] && ok "tensor logs OK ($n lines from the journal)" || smoke "tensor logs shows nothing"
+
+  # SSH, if this drive has the self-test key.
+  if [ -f /data/.tensoros-test/ssh_key ]; then
+    if systemctl is-active -q tensor-sshd.service; then
+      dropbearconvert openssh dropbear /data/.tensoros-test/ssh_key /tmp/ssh_key >/dev/null 2>&1
+      out=""; t=0
+      while [ "$t" -lt 10 ]; do
+        out=$(dbclient -y -i /tmp/ssh_key root@127.0.0.1 tensor status 2>/tmp/ssh.err </dev/null) && break
+        sleep 1; t=$((t + 1))
+      done
+      echo "$out" | grep -q 'API' && ok "SSH key login + tensor status OK" || smoke "SSH login failed: $(tail -2 /tmp/ssh.err | tr '\n' ' ')"
+      dropbearkey -t ed25519 -f /tmp/other_key >/dev/null 2>&1
+      dbclient -y -i /tmp/other_key root@127.0.0.1 true </dev/null >/dev/null 2>&1 && smoke "SSH accepted a key that is not authorized"
+    else
+      smoke "SSH is not running although the test key is authorized"
+    fi
+  else
+    ok "SSH test skipped (no test key on this drive)"
+  fi
+
+  # Checksum-verified download from Hugging Face (needs internet).
+  if curl -s -o /dev/null -m 10 https://huggingface.co; then
+    if tensor pull ggml-org/models tinyllamas/stories15M-be.Q4_0.gguf --sha256 0000000000000000000000000000000000000000000000000000000000000000 >/tmp/pull1.log 2>&1; then
+      smoke "tensor pull accepted a wrong checksum"
+    elif tensor pull ggml-org/models tinyllamas/stories15M-be.Q4_0.gguf >/tmp/pull2.log 2>&1 && [ -f /data/models/stories15M-be.Q4_0.gguf ]; then
+      ok "tensor pull OK (verified against Hugging Face's SHA-256; wrong checksum refused)"
+    else
+      smoke "tensor pull failed: $(tail -n 2 /tmp/pull2.log | tr '\n' ' ')"
+    fi
+    rm -f /data/models/stories15M-be.Q4_0.gguf
+  else
+    ok "tensor pull skipped (no internet)"
+  fi
+
+  # Benchmark tool (stops and restarts the server through systemd).
+  if tensor bench --quick >/tmp/bench.out 2>&1 && wait_api 120; then
+    rep=$(sed -n 's/^Report saved: //p' /tmp/bench.out | sed 's/ (on .*//')
+    grep -q '^| tg4 | [0-9]' "/data/$rep" 2>/dev/null && ok "tensor bench OK ($rep)" || smoke "tensor bench report incomplete"
+    rm -f "/data/$rep"
+  else
+    smoke "tensor bench failed: $(tail -n 3 /tmp/bench.out | tr '\n' ' ')"
+  fi
+else
+  smoke "API not ready: $(cat "$RUN/inferenced.error" 2>/dev/null || infer_log -n 5 2>/dev/null | tr '\n' ' ')"
+fi
+
+ok "RAM: $(free -m | awk '/^Mem:/ {print $3 " MB used, " $7 " MB available"}')"
+ok "boot timeline: $(tr '\n' ' ' < "$RUN/boot_times")"
+[ "$fail" = 0 ] && echo "TENSOROS_SMOKE_PASS" || echo "TENSOROS_SMOKE_FAIL"
+sync
+systemctl --no-block poweroff

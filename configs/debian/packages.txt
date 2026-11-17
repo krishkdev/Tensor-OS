@@ -1,0 +1,62 @@
+# Debian 13 (trixie) packages in the TensorOS root filesystem (D1: headless base),
+# on top of mmdebstrap's "minbase" (Essential packages + apt).
+# One package per line; comments and blank lines are ignored.
+# Components: main contrib non-free non-free-firmware (firmware lives in the last one).
+
+# Boot and system: Debian's kernel, systemd, live boot from a read-only image
+linux-image-amd64
+initramfs-tools
+live-boot
+systemd-sysv
+udev
+dbus
+kmod
+procps
+iproute2
+hostname
+mawk
+less
+
+# Secure Boot: key enrollment for our NVIDIA modules (D2) and status
+mokutil
+
+# Network: NetworkManager for Ethernet, Wi-Fi, phone tethering
+network-manager
+wpasupplicant
+iw
+wireless-regdb
+# hostapd only runs in the simulated-radio Wi-Fi self-test
+hostapd
+
+# Firmware for common network, Wi-Fi and GPU chips. (The NVIDIA GSP firmware
+# comes from our own NVIDIA build, matched to the driver version.)
+firmware-realtek
+firmware-iwlwifi
+firmware-atheros
+firmware-brcm80211
+firmware-mediatek
+firmware-intel-misc
+firmware-misc-nonfree
+firmware-amd-graphics
+firmware-intel-graphics
+
+# Data partition (exFAT) and hardware inspection
+exfatprogs
+pciutils
+usbutils
+
+# Developer tools: SSH (key login only), curl, JSON, an editor
+dropbear-bin
+curl
+ca-certificates
+jq
+nano
+
+# Runtime libraries llama-server links against (the engine itself is our build)
+libgomp1
+libstdc++6
+libssl3t64
+# AMD/Intel GPUs through Vulkan (Mesa), and vulkaninfo to list them
+libvulkan1
+mesa-vulkan-drivers
+vulkan-tools
