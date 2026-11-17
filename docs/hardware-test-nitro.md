@@ -39,6 +39,13 @@ or another PC) for the LAN request.
    `GPU_LAYERS=all`. That's fine on the Nitro (it has a supported GPU).
 4. Note the API key: it's in `.tensoros\api_key` on the `TENSOR_DATA` drive (only
    shown on screen on the first boot after a full write).
+5. **Windows half of the memory comparison**, right before rebooting into TensorOS:
+   open your usual apps (as you normally use the laptop), close WSL (`wsl --shutdown`)
+   and VirtualBox, then in a normal PowerShell from the repo folder:
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\bench\windows_memory.ps1
+   ```
+   It saves `docs\benchmarks\raw\<date>-windows-memory.md`. Note which apps were open.
 
 ## 2. Prepare the laptop
 
@@ -95,15 +102,17 @@ curl http://<ip>:8080/v1/chat/completions -H "Authorization: Bearer <key>" -H "C
 
 Or open `http://<ip>:8080` in a browser (web chat; it asks for the key).
 
-In the debug shell on the Nitro (press Enter), run these and photograph the output:
+**Benchmark** (the TensorOS half of the memory comparison, plus speed, latency and
+the boot timeline). In the shell on the Nitro (press Enter), with the 8B loaded:
 
 ```
-nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv
-free -m
-cat /run/tensoros/compute.actual
+tensor bench
 ```
 
-The first two are the TensorOS numbers for the memory comparison.
+It takes about 5 minutes and briefly restarts the inference server (to measure
+memory without a model and run llama-bench). The report is printed and saved on
+the stick in `TENSOR_DATA\.tensoros\bench\`. Run it once more after a reboot if
+you have time (two runs give a first idea of the variance).
 
 Optional:
 * **Self-test:** reboot and press `t` in GRUB. It runs the full self-test on screen
@@ -123,5 +132,6 @@ Optional:
 * Power off (`poweroff -f` in the shell, or hold the power button), remove the stick,
   and Windows boots as before. The enrolled TensorOS key stays in the laptop's
   shim key list; it only matters to software signed with it (MokManager can delete it).
-* Plug the stick into Windows and send me `TENSOR_DATA\.tensoros\hardware\*.txt` (the
+* Plug the stick into Windows and send me `TENSOR_DATA\.tensoros\bench\*.md` (the
+  benchmark reports), `TENSOR_DATA\.tensoros\hardware\*.txt` (the
   hardware report) and `TENSOR_DATA\.tensoros\events.log`, plus the photos.

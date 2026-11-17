@@ -24,6 +24,8 @@ CONFIG_BINFMT_SCRIPT=y
 CONFIG_SERIAL_8250=y
 CONFIG_SERIAL_8250_CONSOLE=y
 CONFIG_EFI=y
+# Firmware boot timing (ACPI FPDT) for the boot timeline in tensor bench.
+CONFIG_ACPI_FPDT=y
 CONFIG_EFI_STUB=y
 
 # --- Scheduling: low-latency, fully preemptible ---

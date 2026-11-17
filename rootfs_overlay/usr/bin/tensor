@@ -13,6 +13,9 @@
 #   tensor restart             re-read tensoros.conf and restart the inference server
 #   tensor chat                chat with the model on this console
 #   tensor key                 show the API key
+#   tensor bench [--reps N] [--requests N]
+#                              benchmark this machine (memory, API latency, llama-bench,
+#                              boot timeline); report saved on the USB data partition
 #
 # Network and Wi-Fi settings apply on the next boot.
 
@@ -217,6 +220,7 @@ case "$1" in
   restart) cmd_restart ;;
   chat)    cmd_chat ;;
   key)     cmd_key ;;
-  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  bench)   shift; exec /usr/lib/tensoros/tensor-bench "$@" ;;
+  -h|--help|help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see: tensor help)" ;;
 esac

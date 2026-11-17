@@ -538,6 +538,25 @@ write_hw_report() {
 }
 write_hw_report
 
+# --- Boot timeline (for tensor bench) --------------------------------------------
+# Seconds since the kernel started, at the end of each step. Before the kernel:
+# UEFI firmware's own performance table (ACPI FPDT), when the PC provides one.
+{
+  fpdt=/sys/firmware/acpi/fpdt/boot
+  if [ -r "$fpdt/exitbootservice_end_ns" ]; then
+    for f in firmware_start_ns bootloader_load_ns bootloader_launch_ns exitbootservice_start_ns exitbootservice_end_ns; do
+      echo "fpdt_${f%_ns} $(cat "$fpdt/$f" 2>/dev/null)"
+    done
+  fi
+  [ -f /tensoros/stage1.info ] && echo "stage1_done $(cut -d' ' -f3 /tensoros/stage1.info)"
+  echo "init_start $T_INIT"
+  echo "hardware_probe_done $T_PROBE"
+  echo "gpu_driver_done $T_GPU"
+  echo "data_partition_done $T_DATA"
+  echo "network_done $T_NET"
+  echo "banner $(now)"
+} > /run/tensoros/boot_times
+
 # --- Banner ------------------------------------------------------------------
 cat /etc/tensoros-banner
 echo "  $(cat /etc/tensoros-release) | kernel $(uname -r)"
@@ -581,6 +600,7 @@ wait_for_api() {
   while [ "$t" -lt "$limit" ]; do
     if wget -q -T 2 -O /dev/null "http://127.0.0.1:$PORT/health" 2>/dev/null; then
       echo ready > /run/tensoros/inferenced.state
+      grep -q '^api_ready ' /run/tensoros/boot_times 2>/dev/null || echo "api_ready $(now)" >> /run/tensoros/boot_times
       return 0
     fi
     [ -f /run/tensoros/inferenced.error ] && return 1
@@ -610,7 +630,7 @@ announce() {
   if wait_for_api 600; then
     echo
     echo "  ================================================================"
-    echo "  TensorOS API ready at $(now)s"
+    echo "  TensorOS API ready at $(sed -n 's/^api_ready //p' /run/tensoros/boot_times 2>/dev/null || now)s"
     if [ "$ALLOW_LAN" = true ] && [ -n "$LAN_IP" ]; then
       echo "  URL     : http://$LAN_IP:$PORT/v1   (OpenAI-compatible)"
     else
@@ -793,6 +813,22 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
       rm -f /data/models/stories15M-be.Q4_0.gguf
     else
       echo "SMOKE: tensor pull skipped (no internet in this VM)"
+    fi
+    # Benchmark tool: a tiny run must produce a complete report, and leave the
+    # API running again afterwards (it stops and restarts the server).
+    if tensor bench --quick >/tmp/bench.out 2>&1; then
+      rep=$(sed -n 's/^Report saved: //p' /tmp/bench.out | sed 's/ (on .*//')
+      if [ -f "/data/$rep" ] && grep -q '^| Generation (tokens/s), server | [0-9]' "/data/$rep" \
+         && grep -q '^| tg4 | [0-9]' "/data/$rep" && grep -q '^| api_ready | [0-9]' "/data/$rep" \
+         && wget -q -T 5 -O /dev/null "http://127.0.0.1:$PORT/health"; then
+        echo "SMOKE: tensor bench OK ($rep; model reload $(sed -n 's/.*server start → API ready;.* | \(.*\) |$/\1/p' "/data/$rep") s)"
+        sed 's/^/SMOKE:   bench| /' "/data/$rep"
+        rm -f "/data/$rep"
+      else
+        smoke "tensor bench report incomplete: $(grep -E 'failed|^\| (Generation|tg4|api_ready)' "/data/$rep" 2>/dev/null | head -4 | tr '\n' ' ')"
+      fi
+    else
+      smoke "tensor bench failed: $(tail -n 3 /tmp/bench.out | tr '\n' ' ')"
     fi
     echo "SMOKE: RAM after boot: $(free -m | awk '/Mem:/{print $3" MB used, "$7" MB available"}')"
   fi

@@ -229,6 +229,8 @@ Others can download and use it:
 
 ### Phase 5 — Benchmarks
 See **Benchmarking**: TensorOS vs. Windows vs. Ubuntu Server on the same hardware. Results in `docs/benchmarks/`. Only these numbers may be used in public claims.
+* Tools ✅ 2026-11-17 (`docs/benchmarks/README.md`): `tensor bench` on TensorOS (memory with and without the model, 5 samples; API latency p50/p99, time to first token and generation speed from llama-server's timings, 20 sequential requests, no prompt cache; llama-bench pp512/tg128 × 5 with the server's GPU and layers; model reload; boot timeline from `/run/tensoros/boot_times`, plus UEFI firmware timing from ACPI FPDT where the PC has it). Report saved in `TENSOR_DATA/.tensoros/bench/`. `scripts/bench/windows_memory.ps1` for the Windows half (same sampling; per-adapter GPU memory from Windows counters, which don't attribute NVIDIA driver reservations to apps). The self-test runs `tensor bench --quick`.
+* Not yet: real runs (Nitro), Ubuntu Server comparison, concurrent load, power.
 
 ### Phase 6 — Enterprise
 Fleet management, secure networking (TLS, firewall), stronger auth (tokens/SSO), encrypted state/secrets partition (TPM-backed), Secure Boot signing, signed A/B OS updates, reliable boot recovery, monitoring/metrics, broader hardware (more NICs, more GPUs, dedicated servers).

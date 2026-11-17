@@ -1,0 +1,192 @@
+#!/bin/sh
+# tensor-bench: measure this machine with the configured model, and write a
+# report for docs/benchmarks/ (CLAUDE.md "Benchmarking"). Run as `tensor bench`.
+#
+#   1. Memory with the model loaded and idle (5 samples, 2 s apart: the same
+#      method as scripts/bench/windows_memory.ps1, for the Windows comparison)
+#   2. API: N sequential chat requests (fixed prompt, 128 tokens, no prompt
+#      cache): latency p50/p99 from the client, time to first token (prompt
+#      processing) and generation speed from llama-server's own timings
+#   3. The inference server is stopped: memory without a model, then llama-bench
+#      (prompt 512 / generate 128, several runs) with exactly the GPU and number
+#      of layers the server used
+#   4. The server is started again: how long loading the model takes
+#   5. The boot timeline of this boot (firmware, when the PC reports it, to API ready)
+#
+# Report: /data/.tensoros/bench/<date>_<machine>_<model>.md (and on screen).
+# Options: --reps N (llama-bench runs, default 5), --requests N (default 20),
+#          --quick (tiny sizes, for the self-test; numbers are meaningless).
+
+RUN=/run/tensoros
+SV=/run/service/tensor-inferenced
+REPS=5; REQUESTS=20; PP=512; TG=128; MAXTOK=128; QUICK=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --reps) REPS=$2; shift ;;
+    --requests) REQUESTS=$2; shift ;;
+    --quick) QUICK=1; REPS=1; REQUESTS=2; PP=16; TG=4; MAXTOK=8 ;;
+    *) echo "usage: tensor bench [--reps N] [--requests N] [--quick]" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$REPS$REQUESTS" in *[!0-9]*) echo "tensor bench: --reps and --requests take numbers" >&2; exit 2 ;; esac
+
+die() { echo "tensor bench: $*" >&2; exit 1; }
+say() { echo "  $*" >&2; }
+mountpoint -q /data || die "the USB data partition is not mounted"
+[ -f "$RUN/runtime.env" ] || die "configuration not validated"
+. "$RUN/runtime.env"
+[ -f "$RUN/compute.env" ] && . "$RUN/compute.env"
+KEY=$(cat "$RUN/api_key")
+API="http://127.0.0.1:$PORT"
+
+api_ready() { [ "$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$API/health")" = 200 ]; }
+wait_api() { t=0; while [ "$t" -lt "$1" ]; do api_ready && return 0; sleep 1; t=$((t + 1)); done; return 1; }
+api_ready || die "the API is not ready (tensor status)"
+
+# Statistics over numbers on stdin: "mean sd min p50 p99 max n"
+stats() {
+  sort -n | awk '{ v[NR] = $1; s += $1; ss += $1 * $1 }
+    END { if (NR == 0) { print "- - - - - - 0"; exit }
+          m = s / NR; sd = (NR > 1) ? sqrt((ss - NR * m * m) / (NR - 1)) : 0
+          p50 = v[int((NR + 1) / 2)]; i99 = int(NR * 0.99 + 0.999); if (i99 > NR) i99 = NR
+          printf "%.1f %.1f %.1f %.1f %.1f %.1f %d\n", m, sd, v[1], p50, v[i99], v[NR], NR }'
+}
+mem_sample() {   # 5 samples, 2 s apart -> "ram_used_mb ram_avail_mb vram_used_mib vram_total_mib"
+  i=0; : > /tmp/bench.mem
+  while [ "$i" -lt 5 ]; do
+    r=$(free -m | awk '/^Mem:/ {print $3, $7}')
+    v=$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ' | tr ',' ' ')
+    case "$v" in [0-9]*' '[0-9]*) ;; *) v="- -" ;; esac   # e.g. "No devices were found"
+    echo "$r $v" >> /tmp/bench.mem
+    i=$((i + 1)); [ "$i" -lt 5 ] && sleep 2
+  done
+  awk '{ ru += $1; ra += $2; if ($3 != "-") { vu += $3; vt = $4; nv++ } }
+       END { printf "%.0f %.0f %s %s\n", ru / NR, ra / NR, (nv ? sprintf("%.0f", vu / nv) : "-"), (nv ? vt : "-") }' /tmp/bench.mem
+}
+
+STAMP=$(date -u '+%Y-%m-%d_%H%M')
+MACHINE=$(printf '%s %s' "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" | sed 's/^ *//; s/ *$//')
+SAFE=$(printf '%s_%s' "$MACHINE" "$MODEL_NAME" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | cut -c1-100)
+mkdir -p /data/.tensoros/bench
+OUT="/data/.tensoros/bench/${STAMP}_${SAFE}.md"
+ACTUAL=$(cat "$RUN/compute.actual" 2>/dev/null)
+OFF=$(echo "$ACTUAL" | sed -n 's/.*layers on GPU \([0-9]*\)\/[0-9]*.*/\1/p')
+
+say "TensorOS benchmark: $MODEL_NAME on $(cat "$RUN/compute" 2>/dev/null)"
+[ "$QUICK" = 1 ] && say "(--quick: tiny sizes, only checks that the benchmark runs)"
+
+# --- 1. Memory, model loaded ------------------------------------------------------
+say "1/5 memory with the model loaded (10 s)"
+set -- $(mem_sample); M_RAM_USED=$1; M_RAM_AVAIL=$2; M_VRAM=$3; VRAM_TOTAL=$4
+
+# --- 2. API latency -----------------------------------------------------------------
+say "2/5 API: $REQUESTS requests of $MAXTOK tokens (+1 warm-up)"
+BODY=$(jq -nc --argjson n "$MAXTOK" '{messages: [{role: "user", content: "Explain in a few sentences how a refrigerator keeps food cold. /no_think"}],
+  max_tokens: $n, temperature: 0, cache_prompt: false}')
+: > /tmp/bench.api; i=0; fails=0
+while [ "$i" -le "$REQUESTS" ]; do
+  r=$(curl -s -m 600 -w '\n%{time_total}' -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+        -d "$BODY" "$API/v1/chat/completions")
+  total=$(echo "$r" | tail -1); json=$(echo "$r" | sed '$d')
+  line=$(echo "$json" | jq -r '[.timings.prompt_n, .timings.prompt_ms, .timings.predicted_n, .timings.predicted_per_second] | map(tostring) | join(" ")' 2>/dev/null)
+  case "$line" in ''|*null*) fails=$((fails + 1)) ;; *) [ "$i" -gt 0 ] && echo "$total $line" >> /tmp/bench.api ;; esac
+  i=$((i + 1))
+done
+LAT=$(awk '{print $1 * 1000}' /tmp/bench.api | stats)
+TTFT=$(awk '{print $3}' /tmp/bench.api | stats)
+GEN=$(awk '{print $5}' /tmp/bench.api | stats)
+PROMPT_N=$(awk 'NR == 1 {print $2}' /tmp/bench.api); GEN_N=$(awk 'NR == 1 {print $4}' /tmp/bench.api)
+
+# --- 3. Memory without the model, then llama-bench --------------------------------------
+say "3/5 stopping the inference server; memory without a model (10 s)"
+sv stop "$SV" >/dev/null 2>&1
+t=0; while pidof llama-server >/dev/null && [ "$t" -lt 30 ]; do sleep 1; t=$((t + 1)); done
+sleep 2
+set -- $(mem_sample); B_RAM_USED=$1; B_RAM_AVAIL=$2; B_VRAM=$3
+
+say "4/5 llama-bench: prompt $PP, generate $TG, $REPS runs"
+export GGML_VK_VISIBLE_DEVICES="${VK_VISIBLE:-}"
+[ -f "$RUN/vk_driver_files" ] && export VK_DRIVER_FILES="$(cat "$RUN/vk_driver_files")"
+NGLB=${OFF:-0}; [ "${DEVICE:-}" = none ] && NGLB=0
+DEVARG=""; [ "${DEVICE:-}" = none ] && DEVARG="-dev none"
+llama-bench -m "$MODEL_PATH" -ngl "$NGLB" $DEVARG -p "$PP" -n "$TG" -r "$REPS" -o json > /tmp/bench.lb.json 2>/tmp/bench.lb.err
+LB_RC=$?
+LB=$(jq -r '.[] | [(if .n_gen > 0 then "tg\(.n_gen)" else "pp\(.n_prompt)" end), (.avg_ts | tostring), (.stddev_ts | tostring), .backends, (.n_gpu_layers | tostring)] | join("|")' /tmp/bench.lb.json 2>/dev/null)
+
+# --- 4. Model load time -------------------------------------------------------------------
+say "5/5 starting the inference server again (model load time)"
+t0=$(cut -d' ' -f1 /proc/uptime)
+sv start "$SV" >/dev/null 2>&1
+wait_api 900 && LOAD=$(awk -v a="$t0" -v b="$(cut -d' ' -f1 /proc/uptime)" 'BEGIN {printf "%.1f", b - a}') || LOAD="failed (see tensor logs)"
+
+# --- 5. Report --------------------------------------------------------------------------
+{
+  echo "# TensorOS benchmark: $MACHINE, $MODEL_NAME"
+  echo
+  [ "$QUICK" = 1 ] && { echo "> **--quick run: tiny sizes, the numbers mean nothing.**"; echo; }
+  echo "| | |"
+  echo "|---|---|"
+  echo "| Date (UTC, machine clock) | $(date -u '+%Y-%m-%d %H:%M') |"
+  echo "| TensorOS | $(cat /etc/tensoros-release), kernel $(uname -r) |"
+  echo "| Machine | $MACHINE |"
+  echo "| CPU | $(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(grep -c '^processor' /proc/cpuinfo) threads |"
+  echo "| RAM | $(awk '/^MemTotal/ {printf "%.1f GB", $2/1048576}' /proc/meminfo) |"
+  echo "| GPU | $(cat "$RUN/gpu_status" 2>/dev/null) |"
+  vk=$(cat "$RUN/vk_status" 2>/dev/null); [ -n "$vk" ] && echo "| AMD/Intel GPU | $vk |"
+  echo "| Compute | $ACTUAL |"
+  echo "| Model | $MODEL_NAME ($(du -h "$MODEL_PATH" | cut -f1)), context $CONTEXT, GPU_LAYERS=$GPU_LAYERS |"
+  echo "| Secure Boot | $(cat "$RUN/secureboot" 2>/dev/null) |"
+  echo
+  echo "## Memory (mean of 5 samples, 2 s apart)"
+  echo
+  echo "| | Model loaded, idle | No model (server stopped) |"
+  echo "|---|---|---|"
+  if [ "$M_VRAM" = - ]; then
+    echo "| VRAM used (MiB, nvidia-smi) | n/a (no NVIDIA GPU) | n/a |"
+  else
+    echo "| VRAM used (MiB, nvidia-smi; of $VRAM_TOTAL) | $M_VRAM | $B_VRAM |"
+  fi
+  echo "| RAM used (MB, free -m) | $M_RAM_USED | $B_RAM_USED |"
+  echo "| RAM available (MB) | $M_RAM_AVAIL | $B_RAM_AVAIL |"
+  echo
+  echo "## API ($REQUESTS sequential requests, prompt $PROMPT_N tokens, $GEN_N generated; warm-up excluded)"
+  echo
+  echo "| | mean | sd | min | p50 | p99 | max | n |"
+  echo "|---|---|---|---|---|---|---|---|"
+  set -- $LAT;  echo "| Latency, client (ms) | $1 | $2 | $3 | $4 | $5 | $6 | $7 |"
+  set -- $TTFT; echo "| Time to first token = prompt processing, server (ms) | $1 | $2 | $3 | $4 | $5 | $6 | $7 |"
+  set -- $GEN;  echo "| Generation (tokens/s), server | $1 | $2 | $3 | $4 | $5 | $6 | $7 |"
+  [ "$fails" -gt 0 ] && echo && echo "$fails request(s) failed or returned no timings."
+  echo
+  echo "## llama-bench (runs: $REPS; same model, GPU and layers as the server)"
+  echo
+  if [ "$LB_RC" = 0 ] && [ -n "$LB" ]; then
+    echo "| Test | tokens/s (mean) | sd | backend | GPU layers |"
+    echo "|---|---|---|---|---|"
+    # llama-bench names the backends it has, not the one that ran: with no layers
+    # on a GPU, it ran on the CPU.
+    echo "$LB" | awk -F'|' '{ printf "| %s | %.1f | %.1f | %s | %s |\n", $1, $2, $3, ($5 == 0 ? "CPU" : $4), $5 }'
+  else
+    echo "llama-bench failed (exit $LB_RC): $(tail -n 3 /tmp/bench.lb.err | tr '\n' ' ')"
+  fi
+  echo
+  echo "## Boot timeline (this boot; seconds since the kernel started)"
+  echo
+  echo "| Step | at (s) |"
+  echo "|---|---|"
+  awk '$1 !~ /^fpdt_/ {printf "| %s | %s |\n", $1, $2}' "$RUN/boot_times" 2>/dev/null
+  echo "| model reload in this benchmark (server start → API ready; model file already in the RAM cache, so faster than at boot) | $LOAD |"
+  if grep -q '^fpdt_exitbootservice_end ' "$RUN/boot_times" 2>/dev/null; then
+    echo
+    echo "Before the kernel (UEFI firmware's performance table, ms from power-on reset):"
+    awk '/^fpdt_/ { sub(/^fpdt_/, "", $1); printf "%s %.0f ms; ", $1, $2 / 1e6 }' "$RUN/boot_times"
+    echo
+  fi
+  echo
+  echo "_Raw: \`tensor bench\` (tensor-bench); one run. Repeat on several boots for variance before using numbers in claims._"
+} > "$OUT"
+
+cat "$OUT"
+echo
+echo "Report saved: ${OUT#/data/} (on the USB data partition)"

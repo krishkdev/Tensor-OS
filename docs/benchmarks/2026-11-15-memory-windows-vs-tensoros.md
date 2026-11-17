@@ -44,8 +44,9 @@ VRAM use on Windows depends heavily on which apps are open.
 
 ## TensorOS (pending: laptop boot test)
 
-Conditions: TensorOS v0.2 booted from USB, Qwen3 1.7B Q8_0 loaded with all
-layers on the GPU, idle.
+Conditions: TensorOS v0.3 booted from USB, model loaded with all layers on the
+GPU, idle. Measured with `tensor bench` (same method: 5 samples, 2 s apart); the
+Windows side can be re-measured with `scripts\bench\windows_memory.ps1`.
 
 | | Before model load | After model load |
 |---|---|---|
@@ -57,5 +58,6 @@ layers on the GPU, idle.
 * One machine, one session. Not yet repeated, so no variance figures.
 * The Windows number reflects this user's app mix. A different mix will differ;
   a claim must say "with typical apps open" and give the measured range.
-* TensorOS v0.2 keeps its whole OS in RAM (~1.1 GB, measured in VMs) until the
-  SquashFS root lands (Phase 3), so its RAM figure will improve.
+* TensorOS v0.2 kept its whole OS in RAM (~1.1 GB, measured in VMs). v0.3 reads
+  it from a SquashFS on the stick instead (+953 MB available in QEMU, see
+  `2026-11-15-v0.3-squashfs-vs-v0.2-initramfs.md`), so measure v0.3.
