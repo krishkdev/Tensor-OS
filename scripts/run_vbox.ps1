@@ -10,7 +10,8 @@
     (~/tensoros-build/usb/tensoros-usb-test.img) with UEFI firmware, like the
     laptop does: GRUB EFI -> kernel -> data partition -> llama-server.
     VirtualBox can't pass the NVIDIA GPU through, so the model runs on the CPU
-    (the test image's tensoros.conf has GPU_LAYERS=0). The test image's data
+    (GPU_LAYERS=auto falls back to it and says so). Secure Boot is off in the VM's
+    firmware (the QEMU test covers Secure Boot on). The test image's data
     partition is ext4; real USB drives use exFAT.
 
   Files are copied/converted out of WSL into %USERPROFILE%\TensorOS-vm, since

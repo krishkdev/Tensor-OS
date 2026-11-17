@@ -444,8 +444,12 @@ for d in /sys/bus/pci/devices/*; do
     0x03*)   [ "$vendor" = 0x10de ] && continue   # NVIDIA: explained on the GPU line
              if has_opt tensoros.nogpu=1; then
                not_used "$(pci_name "${d##*/}") [$id]: GPU driver not loaded (CPU only chosen in the boot menu)"
-             else
+             elif [ "$vendor" = 0x1002 ] || [ "$vendor" = 0x8086 ]; then
+               # AMD / Intel: TensorOS could use it for AI, but this model has no driver here.
                not_used "$(pci_name "${d##*/}") [$id]: GPU without a driver in TensorOS (too new or too old for kernel $(uname -r | cut -d- -f1))"
+             else
+               # Virtual machine graphics, server management chips (ASPEED, Matrox), ...
+               not_used "$(pci_name "${d##*/}") [$id]: display adapter only, not usable for AI"
              fi ;;
   esac
 done
