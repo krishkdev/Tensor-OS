@@ -1,0 +1,86 @@
+# Plan: moving TensorOS onto a Debian 13 base
+
+Status: **decided 2026-11-17, not started.** Context: CLAUDE.md "Long-term vision"
+(an AI-first OS with a GUI) and the base decision recorded there.
+
+## 1. The decision and why
+
+TensorOS moves from a custom base (our own kernel build, `/init`, hardware
+probe, signed GRUB/shim chain, no systemd) to a **minimal Debian 13 ("trixie")
+base** with Debian's own kernel, boot chain and standard plumbing. We stop
+building the parts every Linux system already has, and spend the effort on what
+only TensorOS has: the AI engine, the AI layer and, later, the AI shell.
+
+* **Why a standard base:** a GUI needs systemd, udev, D-Bus, NetworkManager,
+  PipeWire, power management, hotplug, screen locking. Our custom base has none,
+  and rebuilding them is years of work for nothing.
+* **Why Debian, not Ubuntu:** lighter and minimal by design (no snaps, no forced
+  extras), community-run and predictable (a release about every 2 years, about
+  5 years of support), we're a direct derivative under no company's trademark
+  rules. AI speed is the same on both: it depends on the GPU, the NVIDIA driver
+  and llama.cpp, which we ship ourselves either way.
+* **The one trade-off:** only Ubuntu ships NVIDIA modules pre-signed for Secure
+  Boot. On Debian, **we build and sign the NVIDIA modules ourselves**; on NVIDIA
+  PCs with Secure Boot on, the user enrolls the TensorOS key **once** (the flow
+  stage 1 already has). Debian's kernel and boot chain are themselves already
+  trusted by every PC, so nothing else needs our key.
+* **Newest hardware:** Debian 13's kernel is 6.12 LTS (vs. our 6.6). When a new
+  GPU or Wi-Fi chip needs more, we ship Debian's backports kernel.
+
+## 2. What we keep, what we retire
+
+| Keep (moves over) | Retire (Debian does it) |
+|---|---|
+| llama.cpp build: CUDA for RTX 20–50, Vulkan for AMD/Intel, all CPU variants | our kernel build and `configs/kernel.fragment` |
+| NVIDIA open modules + userspace + firmware (built and signed by us) | our signed GRUB, shim chain, BIOS boot code (Debian's signed packages) |
+| `tensor-modeld`, `tensor-compute`, `tensor-inferenced` (as systemd services) | `/init`, the stage-1 initramfs, runit |
+| `tensor` CLI: `status`, `models`, `pull`, `use`, `chat`, `bench`, `key`, `logs` | hardware probe and module locking (udev + Debian's kernel) |
+| model fetch with pinned checksums, Lite/Ready, licenses, source collection | `tensor wifi`, the text status screen (NetworkManager + the desktop) |
+| benchmarks (`tensor bench`, Windows script), compatibility reports | most of `06_build_usb.sh` / `write_usb.ps1` (replaced by a Debian live-style image) |
+| mmdebstrap (same tool, Debian suite), QEMU/VirtualBox test harness | |
+| the AI layer design (`docs/design/ai-layer.md`): plain Linux programs | |
+
+The stage-1 appliance stays usable as it is. Before the first change it gets a
+git tag (`v0.3-appliance`) so it can always be rebuilt.
+
+## 3. Milestones
+
+Each one ends bootable and tested in QEMU (plus the Nitro where a GPU is needed).
+
+| # | Milestone | Done when |
+|---|---|---|
+| **D1** | **Headless Debian base.** mmdebstrap trixie: Debian's signed kernel, shim and GRUB; live-style boot (read-only SquashFS + RAM overlay, Debian's `live-boot`); systemd; NetworkManager (Ethernet + Wi-Fi, `nmtui` on the console); SSH; the exFAT data partition mounted as today; the engine as systemd services; `tensor` CLI | QEMU with **Secure Boot on boots with no key enrollment** (Debian's chain is trusted); the existing API self-test passes on CPU |
+| **D2** | **NVIDIA on Debian.** Open modules built against Debian's kernel (its headers, in a trixie build environment), signed with the TensorOS key; userspace + firmware as today; first boot imports the key (`mokutil`) and guides the one reboot | the Nitro: Secure Boot on, one enrollment, RTX 5050 runs the model on the GPU |
+| **D3** | **Light desktop.** A minimal Wayland desktop (candidates below), auto-login, NetworkManager applet, terminal, a browser for the web chat, a TensorOS status panel | QEMU/VirtualBox show the desktop; the web chat works locally; RAM measured idle (`docs/benchmarks/`) |
+| **D4** | **Read-only system + updates.** The OS stays an image (SquashFS) the user can't break; user data on the data partition; an update replaces the image, keeps the previous one to fall back to | an update and a rollback in QEMU |
+| **D5** | **Flashable images** (Lite / Ready) and the first-boot data-partition growing, rebuilt on the Debian base | `test_images.sh` passes on the Debian images |
+| → | AI layer M1–M2 (router, memory, files) on this base, then the AI shell | |
+
+Estimated image size: about 1.5–2.5 GB for the OS with a light desktop (CUDA
+alone is ~0.6 GB). To be measured in D3, not promised.
+
+## 4. Decisions still open
+
+1. **Desktop for D3** (until our own AI shell replaces it). Proposal: a minimal
+   Wayland compositor with a simple panel (e.g. **labwc** + a panel, LXQt-style
+   components), light and a good base for our shell later. Alternatives: Xfce
+   (very stable, X11), GNOME/KDE (complete but heavy).
+2. **Default user model:** an auto-login single user (appliance-like) vs. a
+   normal login.
+3. **Keep supporting legacy BIOS?** Debian's GRUB can do it; it adds testing work.
+4. **Where builds run:** a trixie build environment (mmdebstrap chroot, rootless)
+   for everything compiled against Debian (NVIDIA modules, later our services).
+   llama.cpp built on Ubuntu 24.04 runs on Debian 13 (newer glibc), but building
+   it in trixie is cleaner.
+
+## 5. Risks
+
+* **NVIDIA + Debian's kernel updates:** every Debian kernel update needs our
+  NVIDIA modules rebuilt and re-signed. Fine for an image-based OS (we rebuild
+  the image anyway), but it must be automated and tested per kernel.
+* **Secure Boot enrollment UX:** same one-time step as stage 1, but now only on
+  NVIDIA machines. Must stay clear and well documented.
+* **Size and RAM:** a desktop is heavier than the appliance. Measure in D3;
+  choose components by measurement.
+* **Licensing:** Debian is simpler than Ubuntu (no trademark policy), but the
+  NVIDIA/CUDA and GPL items in `docs/third-party.md` stay.
