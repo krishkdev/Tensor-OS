@@ -436,7 +436,8 @@ write_hw_report() {
     echo "RAM       : $(awk '/^MemTotal/ {printf "%.1f GB", $2/1048576}' /proc/meminfo)"
     echo "GPU       : $GPU_STATUS"
     [ -n "$VK_STATUS" ] && echo "Vulkan GPU: $VK_STATUS"
-    echo "network   : $NET_STATUS"
+    # Without the IP address: people send this file in.
+    echo "network   : $(echo "$NET_STATUS" | sed -E 's/ ?[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]+)?//g')"
     echo
     echo "== Not usable by TensorOS yet"
     if [ -n "$NOT_USED" ]; then printf '%s' "$NOT_USED"; else echo "(nothing)"; fi

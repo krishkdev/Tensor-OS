@@ -54,4 +54,10 @@ if [[ ! -f "$OUT" ]]; then
 fi
 log "Verifying checksum"
 echo "$MODEL_SHA256  $OUT" | sha256sum -c --quiet - || die "Checksum mismatch for $OUT (delete it to re-download)"
-log "Done: $OUT ($(du -h "$OUT" | cut -f1))"
+# The model's license travels with it (06_build_usb.sh puts it next to the model).
+LIC="${OUT%.gguf}.LICENSE.txt"
+if [[ ! -s "$LIC" ]]; then
+  curl -fsSL --retry 3 -o "$LIC.part" "https://huggingface.co/$MODEL_REPO/resolve/main/LICENSE" && mv "$LIC.part" "$LIC" \
+    || { rm -f "$LIC.part"; warn "No LICENSE file in $MODEL_REPO: check the model's license before distributing it"; }
+fi
+log "Done: $OUT ($(du -h "$OUT" | cut -f1))${LIC:+, license: $(head -c 60 "$LIC" 2>/dev/null | tr -s ' \n' ' ')}"

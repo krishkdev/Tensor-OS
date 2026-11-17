@@ -127,6 +127,19 @@ mkdir -p "$BOOTDIR/tensoros"
 cp "$ROOTFS_IMG" "$BOOTDIR/tensoros/rootfs.squashfs"
 printf 'TensorOS %s\n' "$VERSION" > "$BOOTDIR/tensoros.id"
 
+# Licenses of what the stick redistributes, where anyone receiving it sees them
+# (NVIDIA's driver license requires giving it to every recipient). Full
+# per-package copyright files are inside the OS image (/usr/share/doc).
+lic_from_stage() {  # lic_from_stage <stage> <path in stage> <name on the stick>
+  [[ -f "$BUILD_DIR/$1/$2" ]] || die "Missing license $BUILD_DIR/$1/$2 (rebuild that stage)"
+  sed 's/\r*$/\r/' "$BUILD_DIR/$1/$2" > "$BOOTDIR/LICENSES/$3"
+}
+mkdir -p "$BOOTDIR/LICENSES"
+lic_from_stage nvidia-stage usr/share/doc/nvidia-driver/LICENSE NVIDIA-driver-LICENSE.txt
+lic_from_stage llama-stage  usr/share/doc/cuda/EULA.txt         NVIDIA-CUDA-EULA.txt
+lic_from_stage llama-stage  usr/share/doc/llama.cpp/LICENSE      llama.cpp-LICENSE.txt
+sed 's/\r*$/\r/' "$REPO_DIR/docs/third-party.md" > "$BOOTDIR/LICENSES/README.txt"
+
 boot_mb=$(( $(du -sm "$BOOTDIR" | cut -f1) ))
 # Room for future, bigger OS updates: at least 2x the current size, min 1 GB.
 BOOT_PART_MB=$(( boot_mb * 2 + 256 ))
@@ -139,6 +152,9 @@ add_model() {  # add_model <file>: hard link (no extra space) or copy into model
   local model="$BUILD_DIR/models/$1"
   [[ -f "$model" ]] || die "Model $model not found; run scripts/fetch_model.sh (or WITH_MODEL=0)"
   ln -f "$model" "$DATADIR/models/$1" 2>/dev/null || cp "$model" "$DATADIR/models/$1"
+  local lic="${model%.gguf}.LICENSE.txt"
+  [[ -s "$lic" ]] || die "No license file for $1 ($lic); run scripts/fetch_model.sh"
+  sed 's/\r*$/\r/' "$lic" > "$DATADIR/models/${1%.gguf}.LICENSE.txt"
 }
 if [[ "$WITH_MODEL" == 1 ]]; then
   add_model "$MODEL_FILE"

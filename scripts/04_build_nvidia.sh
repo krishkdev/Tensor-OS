@@ -144,6 +144,10 @@ while ((${#queue[@]})); do
 done
 
 install -m 0755 "$NV_SRC/nvidia-smi" "$STAGE/usr/bin/nvidia-smi"
+# NVIDIA's license allows redistributing the driver with Linux only with the
+# binaries unmodified (they are: installed as-is above) and with the license
+# agreement given to every recipient: it ships in the image and on the stick.
+install -D -m 0644 "$NV_SRC/LICENSE" "$STAGE/usr/share/doc/nvidia-driver/LICENSE"
 echo "$NVIDIA_VERSION" > "$STAGE/lib/firmware/nvidia/VERSION"
 
 # --- 5. Sanity: every staged binary's non-NVIDIA deps must be plain glibc libs -------

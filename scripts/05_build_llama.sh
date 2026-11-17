@@ -157,6 +157,17 @@ for f in "$BLD/bin/llama-server" "$BLD/bin/llama-bench" "$STAGE$BACKEND_DIR"/*.s
   done < <(LD_LIBRARY_PATH="$BLD/bin:$CUDA_HOME/lib64" ldd "$f" | awk '/=>/ {print $1, $3}')
 done
 
+# Licenses. CUDA's EULA lets these runtime libraries be redistributed (its
+# Attachment A) only unmodified: they're copied after the strip step above,
+# and checked against the toolkit's files below.
+install -D -m 0644 "$CUDA_HOME/EULA.txt" "$STAGE/usr/share/doc/cuda/EULA.txt"
+install -D -m 0644 "$SRC/LICENSE" "$STAGE/usr/share/doc/llama.cpp/LICENSE"
+for f in "$STAGE/$LIBDIR_REL"/libcu*.so*; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  src=$(find -L "$CUDA_HOME/lib64" "$CUDA_HOME/targets" -name "$(basename "$f")" -type f 2>/dev/null | head -1)
+  [[ -n "$src" ]] && cmp -s "$f" "$src" || die "$(basename "$f") differs from the CUDA toolkit's copy (the EULA allows redistributing it only unmodified)"
+done
+
 # --- 4. Sanity -----------------------------------------------------------------------
 LD_LIBRARY_PATH="$BLD/bin" "$BLD/bin/llama-server" --version 2>&1 | grep -qi 'version' || die "llama-server --version failed"
 if [[ -n "$(find "$STAGE" -name 'libcuda.so*')" ]]; then die "libcuda leaked into the llama stage"; fi

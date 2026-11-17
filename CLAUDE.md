@@ -214,12 +214,12 @@ Original list:
 * Quickstart docs: boot, then OpenAI SDK (Python/JS) and curl examples.
 * Qwen3 8B as the realistic default test model.
 
-### Phase 4 — Public Developer Release (v0.4)
+### Phase 4 — Public Developer Release (v0.4) ⏳ Started 2026-11-16
 Others can download and use it:
-* Lite and Ready USB images from one build (see **Distribution**).
-* A published hardware compatibility list, built from users' hardware reports.
-* README with requirements (initially: NVIDIA RTX 20-series or newer, Ethernet or supported Wi-Fi, UEFI or legacy BIOS; Secure Boot on needs a one-time key enrollment).
-* License review before distributing anything: model licenses (Qwen/Mistral Apache 2.0 preferred for Ready), NVIDIA driver and CUDA redistribution terms, and the open-core decision.
+* Lite and Ready USB images from one build (see **Distribution**). ⏳ Not started: needs a decision on the download format (a flashable `.img` for Rufus/Etcher/dd vs. a Windows/macOS writer that downloads the OS and the model). A flashable image has two open problems: filling the exFAT data partition at build time without root, and growing that partition to the stick's size on first boot.
+* A published hardware compatibility list, built from users' hardware reports. ✅ Tooling: reports go in `docs/hardware-reports/`, `scripts/hwcompat.sh` writes `docs/hardware-compatibility.md` (skips VMs, drops IPs). Reports no longer contain the LAN IP either. No real reports yet.
+* README with requirements. ✅ `README.md` (says plainly: not yet verified on real hardware).
+* License review before distributing anything: model licenses (Qwen/Mistral Apache 2.0 preferred for Ready), NVIDIA driver and CUDA redistribution terms, and the open-core decision. ⏳ Inventory and open questions in `docs/third-party.md` (also `LICENSES/README.txt` on the stick). Done: NVIDIA driver LICENSE and CUDA EULA ship on every stick (`LICENSES/`) and in the image; CUDA libraries are checked byte-for-byte unmodified; each model's LICENSE sits next to it. Open: GPL source offer (kernel, BusyBox, GRUB, GPL Ubuntu packages), NVIDIA clause 2.7 ("commercial hosting"), CUDA end-user terms, Canonical IP policy, firmware spot-check, TensorOS's own license. Needs a lawyer before public distribution.
 * (Build system decided early, in Phase 3 step 1: Ubuntu 24.04 packages via mmdebstrap.)
 
 ### Phase 5 — Benchmarks
