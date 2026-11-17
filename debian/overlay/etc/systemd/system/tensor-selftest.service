@@ -1,7 +1,7 @@
 [Unit]
-Description=TensorOS self-test (only with tensoros.smoke=api or =nvsig on the kernel command line)
-ConditionKernelCommandLine=|tensoros.smoke=api
-ConditionKernelCommandLine=|tensoros.smoke=nvsig
+Description=TensorOS self-test (only with tensoros.smoke=... on the kernel command line)
+# Any tensoros.smoke=... (api, nvsig, update-...).
+ConditionKernelCommandLine=tensoros.smoke
 After=tensor-boot.service tensor-inferenced.service network-online.target
 Wants=network-online.target
 

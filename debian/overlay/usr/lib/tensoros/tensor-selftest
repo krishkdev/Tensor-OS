@@ -19,6 +19,68 @@ wait_api() {   # wait_api <seconds>
 [ -f "$RUN/runtime.env" ] && . "$RUN/runtime.env"
 PORT=${PORT:-8080}
 
+# --- OS update test (D4): four boots, each one step; the next step is kept in
+# grubenv (tensoros_test), so it survives the reboot. scripts/debian/test_update.sh.
+U=/usr/lib/tensoros/tensor-update
+ENV=/run/live/medium/boot/grub/grubenv
+genv() { sed -n "s/^$1=//p" "$ENV" | head -1; }
+booted() { sed -n 's/.*live-media-path=\/live-\([ab]\).*/\1/p' /proc/cmdline; }
+step_done() {   # step_done <next step or ""> : record the result, then reboot or power off
+  if [ "$fail" = 0 ]; then
+    $U set-test "$1"
+    echo "TENSOROS_SMOKE_PASS"
+  else
+    $U set-test ""
+    echo "TENSOROS_SMOKE_FAIL"
+  fi
+  sync
+  if [ -n "$1" ] && [ "$fail" = 0 ]; then systemctl --no-block reboot; else systemctl --no-block poweroff; fi
+  exit 0
+}
+case " $(cat /proc/cmdline) " in *" tensoros.smoke=update-"*)
+  ok "Secure Boot: $(cat "$RUN/secureboot")" ;;   # every boot of the test reports it
+esac
+case " $(cat /proc/cmdline) " in
+  *" tensoros.smoke=update-apply "*)
+    ok "update step 1: running copy $(booted), grubenv: slot=$(genv slot) state=$(genv state)"
+    [ "$(booted)" = a ] || smoke "expected to start on copy a"
+    # First: a tampered bundle must be refused (one character changed in the signed
+    # manifest), and must leave everything as it was.
+    d=$(mktemp -d); tar -xf /data/.tensoros-test/update.tar -C "$d" manifest manifest.sig version
+    if [ "$(head -c1 "$d/manifest")" = 0 ]; then sed -i '1s/^./1/' "$d/manifest"; else sed -i '1s/^./0/' "$d/manifest"; fi
+    tar -cf /tmp/bad.tar -C "$d" manifest manifest.sig version; rm -rf "$d"
+    out=$($U apply /tmp/bad.tar 2>&1); rm -f /tmp/bad.tar
+    case "$out" in *"SIGNATURE INVALID"*) ok "a tampered update is refused (signature invalid)" ;; *) smoke "tampered update not refused: $out" ;; esac
+    [ -z "$(genv state)" ] && [ ! -e /run/live/medium/live-b/filesystem.squashfs ] || smoke "the refused update changed something"
+    # Then the real one.
+    $U apply /data/.tensoros-test/update.tar > /tmp/u.log 2>&1 || smoke "tensor update apply failed: $(tail -n 3 /tmp/u.log | tr '\n' ' ')"
+    sed 's/^/SMOKE:   | /' /tmp/u.log
+    [ "$(genv next)" = b ] && [ "$(genv state)" = pending ] && ok "update installed into copy b, starts on the next boot" \
+      || smoke "grubenv not set for the new copy: next=$(genv next) state=$(genv state)"
+    step_done update-verify ;;
+  *" tensoros.smoke=update-verify "*)
+    ok "update step 2: running copy $(booted) ($(sed -n 's/^set slot_version="\(.*\)"$/\1/p' /run/live/medium/live-$(booted)/version.cfg))"
+    [ "$(booted)" = b ] || smoke "expected the new copy b, running $(booted)"
+    [ "$(genv slot)" = b ] && [ -z "$(genv state)" ] && ok "copy b confirmed (grubenv slot=b)" \
+      || smoke "copy b not confirmed: slot=$(genv slot) state=$(genv state)"
+    grep -q "update confirmed" /data/.tensoros/events.log && ok "event log: $(grep 'update confirmed' /data/.tensoros/events.log | tail -1 | cut -c21-)" || smoke "no 'update confirmed' event"
+    # Next: an update that won't start properly (step 3 skips the confirmation).
+    $U apply /data/.tensoros-test/update.tar > /tmp/u.log 2>&1 || smoke "second apply failed: $(tail -n 2 /tmp/u.log | tr '\n' ' ')"
+    [ "$(genv next)" = a ] && ok "second update installed into copy a" || smoke "second update: next=$(genv next)"
+    step_done update-noconfirm ;;
+  *" tensoros.smoke=update-noconfirm "*)
+    ok "update step 3: running copy $(booted), state=$(genv state) (not confirming: simulates an update that fails to start)"
+    [ "$(booted)" = a ] && [ "$(genv state)" = trying ] || smoke "expected to be trying copy a"
+    step_done update-rolledback ;;
+  *" tensoros.smoke=update-rolledback "*)
+    ok "update step 4: running copy $(booted), grubenv: slot=$(genv slot) next=$(genv next) state=$(genv state)"
+    [ "$(booted)" = b ] || smoke "no rollback: running copy $(booted), expected the working copy b"
+    [ "$(genv slot)" = b ] && [ -z "$(genv state)" ] || smoke "grubenv after rollback: slot=$(genv slot) state=$(genv state)"
+    grep -q "didn't start properly" /data/.tensoros/events.log && ok "event log: $(grep "didn't start properly" /data/.tensoros/events.log | tail -1 | cut -c21-)" \
+      || smoke "the rollback wasn't reported in the event log"
+    step_done "" ;;
+esac
+
 # --- System ----------------------------------------------------------------------------
 ok "TensorOS: $(cat /etc/tensoros-release), kernel $(uname -r), systemd $(systemctl --version | awk 'NR==1 {print $2}')"
 failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\n' ' ')

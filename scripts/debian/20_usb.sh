@@ -6,7 +6,9 @@
 #        EFI/BOOT/grubx64.efi   Debian's GRUB (signed by Debian)
 #        EFI/BOOT/mmx64.efi     MokManager (for the NVIDIA key in D2)
 #        EFI/debian/grub.cfg    finds this partition, loads boot/grub/grub.cfg
-#        live/vmlinuz, live/initrd.img, live/filesystem.squashfs   (10_rootfs.sh)
+#        live-a/   vmlinuz, initrd.img, filesystem.squashfs, version.cfg   (the OS: copy A)
+#        live-b/   empty until the first update (tensor update)
+#        boot/grub/grubenv   which copy boots (see debian/boot/grub.cfg)
 #        tensoros.id, LICENSES/
 #      Every PC with Secure Boot on trusts this chain as it is: no key to enroll.
 #   -> $BUILD_DIR/debian/usb/tensoros-debian-test.img
@@ -38,7 +40,7 @@ if [[ ! -f "$BF/x/usr/lib/shim/shimx64.efi.signed" || ! -f "$BF/x/usr/lib/grub/x
   for f in "$BF"/*.deb; do dpkg-deb -x "$f" "$BF/x"; done
 fi
 
-rm -rf "$OUT"; mkdir -p "$BOOTDIR/EFI/BOOT" "$BOOTDIR/EFI/debian" "$BOOTDIR/boot/grub" "$BOOTDIR/live" "$BOOTDIR/LICENSES"
+rm -rf "$OUT"; mkdir -p "$BOOTDIR/EFI/BOOT" "$BOOTDIR/EFI/debian" "$BOOTDIR/boot/grub" "$BOOTDIR/LICENSES"
 cp "$BF/x/usr/lib/shim/shimx64.efi.signed" "$BOOTDIR/EFI/BOOT/BOOTX64.EFI"
 cp "$BF/x/usr/lib/shim/mmx64.efi.signed" "$BOOTDIR/EFI/BOOT/mmx64.efi"
 cp "$BF/x/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed" "$BOOTDIR/EFI/BOOT/grubx64.efi"
@@ -49,9 +51,17 @@ set prefix=($root)/boot/grub
 configfile $prefix/grub.cfg
 EOF
 sed -e "s/@VERSION@/$VERSION/g" -e 's/\r$//' "$REPO_DIR/debian/boot/grub.cfg" > "$BOOTDIR/boot/grub/grub.cfg"
-cp "$D/vmlinuz" "$BOOTDIR/live/vmlinuz"
-cp "$D/initrd.img" "$BOOTDIR/live/initrd.img"
-cp "$D/filesystem.squashfs" "$BOOTDIR/live/filesystem.squashfs"
+# Two copies of the OS (D4): the build goes into copy A; copy B stays empty
+# until the first update (tensor update). grubenv tells GRUB which to boot.
+SLOT_LABEL="$VERSION (built $(date -u '+%Y-%m-%d %H:%M'))"
+mkdir -p "$BOOTDIR/live-a"
+cp "$D/vmlinuz" "$BOOTDIR/live-a/vmlinuz"
+cp "$D/initrd.img" "$BOOTDIR/live-a/initrd.img"
+cp "$D/filesystem.squashfs" "$BOOTDIR/live-a/filesystem.squashfs"
+printf 'set slot_version="%s"\n' "$SLOT_LABEL" > "$BOOTDIR/live-a/version.cfg"
+# GRUB's settings block: exactly 1024 bytes, padded with '#'.
+printf '# GRUB Environment Block\nslot=a\n' > "$BOOTDIR/boot/grub/grubenv"
+head -c $(( 1024 - $(wc -c < "$BOOTDIR/boot/grub/grubenv") )) /dev/zero | tr '\0' '#' >> "$BOOTDIR/boot/grub/grubenv"
 printf 'TensorOS %s (Debian base)\n' "$VERSION" > "$BOOTDIR/tensoros.id"
 # The TensorOS key, for NVIDIA PCs with Secure Boot on (the NVIDIA driver is
 # signed with it): `tensor nvidia enroll` on TensorOS, or MokManager's
@@ -94,13 +104,19 @@ done
 sed 's/\r*$/\r/' "$REPO_DIR/docs/third-party.md" > "$BOOTDIR/LICENSES/README.txt"
 
 boot_mb=$(du -sm "$BOOTDIR" | cut -f1)
-BOOT_PART_MB=$(( boot_mb * 2 + 256 )); (( BOOT_PART_MB < 1024 )) && BOOT_PART_MB=1024
+# Room for two copies of the OS plus one being installed, with headroom for growth.
+BOOT_PART_MB=$(( boot_mb * 3 + 512 )); (( BOOT_PART_MB < 2048 )) && BOOT_PART_MB=2048
 echo "$BOOT_PART_MB" > "$OUT/boot-partition-mb"
 
 # --- QEMU test image -----------------------------------------------------------------------
 log "Building QEMU test image"
 data="$OUT/.data"; rm -rf "$data"; mkdir -p "$data/models" "$data/ssh" "$data/.tensoros-test"
 ln "$BUILD_DIR/models/$TEST_MODEL" "$data/models/$TEST_MODEL" 2>/dev/null || cp "$BUILD_DIR/models/$TEST_MODEL" "$data/models/$TEST_MODEL"
+# The update self-test (scripts/debian/test_update.sh) installs this bundle.
+if [[ -n "${TEST_UPDATE:-}" ]]; then
+  [[ -f "$TEST_UPDATE" ]] || die "TEST_UPDATE=$TEST_UPDATE not found"
+  ln "$TEST_UPDATE" "$data/.tensoros-test/update.tar" 2>/dev/null || cp "$TEST_UPDATE" "$data/.tensoros-test/update.tar"
+fi
 sed -e 's/\r$//' -e "s|^MODEL=.*|MODEL=models/$TEST_MODEL|" -e "s|^GPU_LAYERS=.*|GPU_LAYERS=$TEST_GPU_LAYERS|" \
   "$REPO_DIR/rootfs_overlay/usr/share/tensoros/tensoros.conf.default" > "$data/tensoros.conf"
 TEST_KEY="$BUILD_DIR/test-ssh/id_ed25519"

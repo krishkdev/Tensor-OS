@@ -1,6 +1,31 @@
 # Plan: moving TensorOS onto a Debian 13 base
 
-Status: **decided 2026-11-17. D1, D2 and D3 built and passing in QEMU (2026-11-17);** D4–D5 not started.
+Status: **decided 2026-11-17. D1–D4 built and passing in QEMU (2026-11-17);** D5 not started.
+
+### D4 result (2026-11-17)
+* The system was already read-only (D1: live-boot SquashFS + RAM overlay). D4 adds
+  **A/B updates with automatic rollback**: the boot partition holds `live-a/` and
+  `live-b/` (each: vmlinuz, initrd.img, filesystem.squashfs, version.cfg), and
+  GRUB's settings block (`boot/grub/grubenv`) says which boots: `slot` (working
+  copy), `next` + `state` = pending → trying → confirmed, or rolledback.
+  `debian/boot/grub.cfg` implements it; the menu shows each copy's version and
+  offers "the other installed version". The boot partition is sized for two
+  copies plus one being installed (3× the OS + 512 MB).
+* Update bundles (`scripts/debian/30_update.sh`): a tar with the three OS files, a
+  version line, a SHA-256 manifest and its signature (TensorOS key; dev key until
+  the release key exists). `tensor update apply <bundle | https://...>` checks the
+  signature against the certificate built into the running OS and every file's
+  checksum, writes the other copy (never the running one), and only then sets
+  next/pending. `tensor-boot` confirms the new copy once TensorOS has started;
+  a copy that never gets that far is abandoned on the next boot (`panic=10` makes
+  kernel panics reboot too). grubenv is written directly (no grub-common).
+* `scripts/debian/test_update.sh` (QEMU, Secure Boot on, four boots): tampered
+  bundle refused and nothing changed; update installed into B, B boots and is
+  confirmed; a second update left unconfirmed; the next boot is back on B and the
+  event log says so. Passes.
+* Not yet: an update server and update checks (bundles are applied from a file or
+  URL by hand); a hardware watchdog (a hang without a crash needs a power-cycle to
+  roll back); the release signing key; updates of the data partition's layout.
 
 ### D3 result (2026-11-17)
 * Desktop (decided: minimal Wayland, auto-login): **greetd** auto-logs in the

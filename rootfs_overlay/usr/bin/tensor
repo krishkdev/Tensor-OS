@@ -16,6 +16,7 @@
 #   tensor wifi [scan|status|connect <name>|forget]
 #                              set up Wi-Fi here: pick a network, connect now, save it
 #   tensor nvidia [status|enroll]  NVIDIA driver with Secure Boot: trust the TensorOS key once
+#   tensor update [status|apply <bundle|url>]  install a signed OS update (with automatic rollback)
 #   tensor bench [--reps N] [--requests N]
 #                              benchmark this machine (memory, API latency, llama-bench,
 #                              boot timeline); report saved on the USB data partition
@@ -441,7 +442,8 @@ case "$1" in
   key)     cmd_key ;;
   wifi)    shift; cmd_wifi "$@" ;;
   nvidia)  shift; cmd_nvidia "$@" ;;
+  update)  shift; [ -x /usr/lib/tensoros/tensor-update ] || die "OS updates need the Debian base"; exec /usr/lib/tensoros/tensor-update "$@" ;;
   bench)   shift; exec /usr/lib/tensoros/tensor-bench "$@" ;;
-  -h|--help|help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see: tensor help)" ;;
 esac

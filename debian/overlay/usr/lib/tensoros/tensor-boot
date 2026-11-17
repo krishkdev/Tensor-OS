@@ -231,4 +231,9 @@ fi
 cat "$RUN/boot-screen.txt"
 echo "banner $(now)" >> "$RUN/boot_times"
 [ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') boot: $(cat /etc/tensoros-release), $COMPUTE_STATUS" >> /data/.tensoros/events.log
+
+# OS update (D4): TensorOS has started, so a freshly installed copy is good:
+# make it the normal one. (A rollback is reported here too.) The update
+# self-test skips this once on purpose, to test the rollback.
+has_opt tensoros.smoke=update-noconfirm || /usr/lib/tensoros/tensor-update confirm
 exit 0

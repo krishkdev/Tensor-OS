@@ -1,0 +1,141 @@
+#!/bin/sh
+# tensor-update: OS updates with an automatic way back (D4). Run as `tensor update`.
+#
+# The boot partition holds two copies of the OS, /live-a and /live-b. One is
+# running; an update goes into the other, then the next boot tries it:
+#   tensor update apply <bundle.tar | https://...>
+#     1. check the bundle's signature (TensorOS key, built into this OS) and
+#        every file's SHA-256: nothing unsigned or changed gets installed
+#     2. write it into the other copy (the running one is never touched)
+#     3. only then tell the boot menu: next boot, try it (grubenv: next, state=pending)
+#   reboot -> GRUB boots the new copy once (state=trying)
+#   tensor update confirm   (run by tensor-boot when the system has started)
+#     -> the new copy becomes the normal one (slot=...).
+#   If it never gets that far (crash, power cut, broken update), the following
+#   boot goes back to the working copy (state=rolledback), and this says so.
+#   tensor update status
+#
+# grubenv is GRUB's settings block: 1024 bytes, "# GRUB Environment Block", then
+# key=value lines, padded with '#'. Written here directly (no grub-editenv needed).
+
+MEDIUM=/run/live/medium            # the TENSOROS boot partition (mounted by live-boot)
+ENV=$MEDIUM/boot/grub/grubenv
+CERT=/usr/share/tensoros/TensorOS-key.cer
+EVENTS=/data/.tensoros/events.log
+
+die() { echo "tensor update: $*" >&2; exit 1; }
+event() { echo "$*"; [ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') update: $*" >> "$EVENTS" 2>/dev/null; }
+booted() { sed -n 's/.*live-media-path=\/live-\([ab]\).*/\1/p' /proc/cmdline; }
+other_of() { [ "$1" = a ] && echo b || echo a; }
+slot_version() { sed -n 's/^set slot_version="\(.*\)"$/\1/p' "$MEDIUM/live-$1/version.cfg" 2>/dev/null; }
+
+genv_get() { sed -n "s/^$1=//p" "$ENV" 2>/dev/null | head -1; }
+genv_set() {   # genv_set key=value ... (empty value removes the key)
+  tmp=$(mktemp)
+  grep -v '^#' "$ENV" 2>/dev/null | grep '=' > "$tmp.vars"
+  for kv in "$@"; do
+    k=${kv%%=*}; v=${kv#*=}
+    grep -v "^$k=" "$tmp.vars" > "$tmp.v2"; mv "$tmp.v2" "$tmp.vars"
+    [ -n "$v" ] && echo "$k=$v" >> "$tmp.vars"
+  done
+  { echo "# GRUB Environment Block"; cat "$tmp.vars"; } > "$tmp"
+  size=$(wc -c < "$tmp")
+  [ "$size" -le 1024 ] || { rm -f "$tmp" "$tmp.vars"; die "grubenv would be too big"; }
+  head -c $((1024 - size)) /dev/zero | tr '\0' '#' >> "$tmp"
+  rw
+  cat "$tmp" > "$ENV.new" && sync && mv "$ENV.new" "$ENV" && sync
+  rm -f "$tmp" "$tmp.vars"
+}
+rw() { mount -o remount,rw "$MEDIUM" 2>/dev/null || die "can't write to the boot partition"; RW=1; }
+ro() { [ -n "$RW" ] && { sync; mount -o remount,ro "$MEDIUM" 2>/dev/null; }; RW=""; }
+trap ro EXIT
+
+cmd_status() {
+  cur=$(booted)
+  echo "Running   : copy $cur, $(slot_version "$cur")"
+  o=$(other_of "$cur")
+  if [ -f "$MEDIUM/live-$o/filesystem.squashfs" ]; then echo "Other copy: $o, $(slot_version "$o")"; else echo "Other copy: $o, empty"; fi
+  state=$(genv_get state)
+  case "$state" in
+    pending) echo "Update    : copy $(genv_get next) installed; it starts on the next boot" ;;
+    trying)  echo "Update    : this boot is trying copy $(genv_get next); confirmed once TensorOS has started" ;;
+    rolledback) echo "Update    : copy $(genv_get next) didn't start; back on copy $(genv_get slot)" ;;
+    *) echo "Update    : none pending" ;;
+  esac
+}
+
+verify_bundle() {   # verify_bundle <tar>: signature over the manifest, then print the version
+  b=$1; d=$(mktemp -d)
+  tar --no-same-owner -xf "$b" -C "$d" manifest manifest.sig version 2>/dev/null || { rm -rf "$d"; die "not a TensorOS update bundle: $b"; }
+  [ -f "$CERT" ] || { rm -rf "$d"; die "no TensorOS key in this OS ($CERT)"; }
+  openssl x509 -inform DER -in "$CERT" -pubkey -noout > "$d/pub.pem" 2>/dev/null
+  if ! openssl dgst -sha256 -verify "$d/pub.pem" -signature "$d/manifest.sig" "$d/manifest" >/dev/null 2>&1; then
+    rm -rf "$d"; die "SIGNATURE INVALID: this update was not signed with the TensorOS key. Not installed."
+  fi
+  # The version file is listed in the signed manifest too.
+  (cd "$d" && grep -q '  version$' manifest && sha256sum -c --quiet --ignore-missing manifest) >/dev/null 2>&1 \
+    || { rm -rf "$d"; die "the bundle's version file doesn't match its signed manifest"; }
+  tr -cd 'A-Za-z0-9 ._+():-' < "$d/version" | head -c 80
+  rm -rf "$d"
+}
+
+cmd_apply() {
+  src=$1
+  [ -n "$src" ] || die "usage: tensor update apply <bundle.tar | https://...>"
+  [ -d "$MEDIUM/boot/grub" ] || die "no TensorOS boot partition at $MEDIUM"
+  case "$(genv_get state)" in pending|trying) die "an update is already waiting for a reboot (tensor update status)" ;; esac
+  case "$src" in
+    http://*|https://*)
+      mountpoint -q /data || die "downloads go to the USB data partition, which isn't mounted"
+      mkdir -p /data/.tensoros/updates; dl=/data/.tensoros/updates/download.tar
+      echo "Downloading $src"
+      curl -fL --retry 3 -C - -o "$dl.partial" "$src" || die "download failed"
+      mv "$dl.partial" "$dl"; src=$dl; DOWNLOADED=1 ;;
+  esac
+  [ -f "$src" ] || die "$src not found"
+  version=$(verify_bundle "$src") || exit 1
+  echo "Signature OK: TensorOS update \"$version\""
+
+  cur=$(booted); [ -n "$cur" ] || die "can't tell which copy is running (no live-media-path=/live-a|b)"
+  new=$(other_of "$cur"); dir="$MEDIUM/live-$new"
+  need=$(tar -tvf "$src" | awk '{s += $3} END {print int(s / 1048576) + 16}')
+  rw
+  rm -rf "$dir"                        # the copy that is NOT running
+  free=$(df -m "$MEDIUM" | awk 'NR == 2 {print $4}')
+  [ "$free" -ge "$need" ] || die "not enough space on the boot partition (${need} MB needed, ${free} MB free)"
+  echo "Installing into copy $new (the running copy $cur stays as it is)"
+  # The boot partition is FAT32: no owners or Unix permissions to restore.
+  mkdir -p "$dir.new" && rm -rf "$dir.new"/* && tar --no-same-owner --no-same-permissions -xf "$src" -C "$dir.new" \
+    || { rm -rf "$dir.new"; die "extracting the update failed"; }
+  sync
+  (cd "$dir.new" && sha256sum -c --quiet manifest) || { rm -rf "$dir.new"; die "a file in the update doesn't match its checksum: not installed"; }
+  printf 'set slot_version="%s"\n' "$version" > "$dir.new/version.cfg"
+  mv "$dir.new" "$dir" && sync
+  # Only now: the next boot tries it.
+  genv_set "next=$new" "state=pending"
+  [ -n "$DOWNLOADED" ] && rm -f "$src"
+  event "installed \"$version\" into copy $new; it starts on the next boot (copy $cur stays as the way back)"
+  echo "Reboot to start it. If it doesn't start properly, the next boot goes back to \"$(slot_version "$cur")\" by itself."
+}
+
+cmd_confirm() {   # tensor-boot calls this once TensorOS has started
+  state=$(genv_get state); next=$(genv_get next); cur=$(booted)
+  case "$state" in
+    trying)
+      if [ "$cur" = "$next" ]; then
+        genv_set "slot=$cur" "next=" "state="
+        event "update confirmed: now running \"$(slot_version "$cur")\" (copy $cur)"
+      fi ;;
+    rolledback)
+      event "the update \"$(slot_version "$next")\" (copy $next) didn't start properly; went back to \"$(slot_version "$cur")\" (copy $cur)"
+      genv_set "next=" "state=" ;;
+  esac
+}
+
+case "$1" in
+  ''|status) cmd_status ;;
+  apply)   shift; cmd_apply "$@" ;;
+  confirm) cmd_confirm ;;
+  set-test) genv_set "tensoros_test=$2" ;;   # the multi-boot update self-test only
+  *) die "usage: tensor update [status | apply <bundle.tar | https://...>]" ;;
+esac
