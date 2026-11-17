@@ -69,6 +69,14 @@ deb_sources() {
   echo "deb [signed-by=$DEB_KEYRING] $DEB_MIRROR $DEB_SUITE-updates $DEB_COMPONENTS"
   echo "deb [signed-by=$DEB_KEYRING] $DEB_SECURITY $DEB_SUITE-security $DEB_COMPONENTS"
 }
+deb_kernel_release() {   # the kernel Debian 13 currently ships, e.g. 6.12.117+deb13-amd64
+  debian_keyring
+  apt_private "$BUILD_DIR/cache/debian-apt" "$(deb_sources)" update >/dev/null || die "apt update (Debian 13) failed"
+  apt-cache -o Dir::Etc::SourceList="$BUILD_DIR/cache/debian-apt/etc/sources.list" -o Dir::Etc::SourceParts=/dev/null \
+    -o Dir::State::Lists="$BUILD_DIR/cache/debian-apt/lists" -o Dir::Cache="$BUILD_DIR/cache/debian-apt/cache" \
+    -o Dir::State::status=/dev/null -o APT::Architecture=amd64 depends linux-image-amd64 2>/dev/null \
+    | sed -n 's/^ *Depends: linux-image-\([0-9].*-amd64\)$/\1/p' | head -1
+}
 deb_download() {   # deb_download <dest dir> <package...>: verified Debian 13 .debs
   local dest=$1; shift
   debian_keyring

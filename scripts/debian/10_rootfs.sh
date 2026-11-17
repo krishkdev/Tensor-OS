@@ -22,6 +22,11 @@ for t in mmdebstrap sqfstar newuidmap; do
 done
 [[ -d "$BUILD_DIR/llama-stage" ]] || die "Missing $BUILD_DIR/llama-stage; run scripts/05_build_llama.sh"
 [[ -d "$BUILD_DIR/nvidia-stage" ]] || die "Missing $BUILD_DIR/nvidia-stage; run scripts/04_build_nvidia.sh"
+NVMOD="$BUILD_DIR/debian/nvidia"
+[[ -f "$NVMOD/kernel.release" ]] || die "Missing $NVMOD; run scripts/debian/05_nvidia.sh (the NVIDIA modules decide the kernel version)"
+KREL=$(cat "$NVMOD/kernel.release")
+SB_KEY="${SB_KEY_DIR:-$BUILD_DIR/keys}/${SB_KEY_NAME:-tensoros-dev}"
+[[ -f "$SB_KEY.cer" ]] || die "Missing $SB_KEY.cer; run scripts/01a_secureboot.sh"
 PUB_KEYRING=$(deb_keyring_public)
 mkdir -p "$OUT"
 
@@ -60,12 +65,18 @@ find "$STAGE/etc" "$STAGE/usr/bin/tensor" "$STAGE/usr/lib/tensoros" "$STAGE/usr/
 chmod 0755 "$STAGE/usr/bin/tensor" "$STAGE"/usr/lib/tensoros/tensor-* "$STAGE/etc/NetworkManager/dispatcher.d/50-tensoros"
 chmod 0644 "$STAGE/usr/lib/tensoros/tensor-svc"
 mkdir -p "$STAGE/data"
+# NVIDIA's kernel modules for this exact kernel, signed with the TensorOS key
+# (05_nvidia.sh), and the key's public certificate, for `tensor nvidia enroll`.
+cp -a "$NVMOD/lib/." "$STAGE/usr/lib/"
+install -D -m 0644 "$SB_KEY.cer" "$STAGE/usr/share/tensoros/TensorOS-key.cer"
 # The status screen owns tty1 (a shell is one key away there); other VTs keep getty.
 mkdir -p "$STAGE/etc/systemd/system"
 ln -sf /dev/null "$STAGE/etc/systemd/system/getty@tty1.service"
 
 # --- 2. Debian rootfs (rootless) + our files -------------------------------------------------
 mapfile -t PKGS < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$PKG_FILE" | grep -v '^$')
+# The kernel the NVIDIA modules were built for, exactly (not just "the newest").
+for i in "${!PKGS[@]}"; do [[ "${PKGS[$i]}" == linux-image-amd64 ]] && PKGS[$i]="linux-image-$KREL"; done
 log "Building Debian $DEB_SUITE rootfs with ${#PKGS[@]} packages (mmdebstrap, rootless)"
 rm -f "$TAR"
 mmdebstrap \
@@ -81,6 +92,7 @@ mmdebstrap \
   --customize-hook="find \"\$1\" -xdev -uid $(id -u) -exec chown -h 0:0 {} +" \
   --customize-hook="sh \"$REPO_DIR/scripts/rootfs-hooks/prune-mesa.sh\" \"\$1\"" \
   --customize-hook='chroot "$1" ldconfig' \
+  --customize-hook="chroot \"\$1\" depmod -a $KREL" \
   --customize-hook='chroot "$1" systemctl enable tensor-boot.service tensor-inferenced.service tensor-ready.service tensor-console.service tensor-selftest.service NetworkManager.service' \
   --customize-hook='chroot "$1" update-initramfs -u -k all' \
   --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi /usr/lib/tensoros/ggml/*.so; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \
@@ -99,6 +111,7 @@ i=$(ls "$OUT"/boot/initrd.img-* 2>/dev/null | sort -V | tail -1)
 [[ -f "$k" && -f "$i" ]] || die "No kernel or initramfs in the image's /boot"
 cp "$k" "$OUT/vmlinuz"; cp "$i" "$OUT/initrd.img"
 basename "$k" | sed 's/^vmlinuz-//' > "$OUT/kernel.release"
+[[ "$(cat "$OUT/kernel.release")" == "$KREL" ]] || die "Image kernel $(cat "$OUT/kernel.release") doesn't match the NVIDIA modules' $KREL"
 rm -rf "$OUT/boot"
 log "Packing the read-only OS image (SquashFS, zstd)"
 rm -f "$OUT/filesystem.squashfs"

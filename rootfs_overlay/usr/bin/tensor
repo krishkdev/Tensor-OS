@@ -15,6 +15,7 @@
 #   tensor key                 show the API key
 #   tensor wifi [scan|status|connect <name>|forget]
 #                              set up Wi-Fi here: pick a network, connect now, save it
+#   tensor nvidia [status|enroll]  NVIDIA driver with Secure Boot: trust the TensorOS key once
 #   tensor bench [--reps N] [--requests N]
 #                              benchmark this machine (memory, API latency, llama-bench,
 #                              boot timeline); report saved on the USB data partition
@@ -382,6 +383,47 @@ cmd_wifi() {
   esac
 }
 
+# --- NVIDIA + Secure Boot (Debian base) --------------------------------------------------
+# Our NVIDIA driver is signed with the TensorOS key. With Secure Boot on, the PC
+# must trust that key once: mokutil asks the firmware to enroll it on the next
+# reboot, and MokManager (before any OS runs) asks whoever is at the PC to
+# confirm with a one-time password. Physical presence is the protection; the
+# password only confirms it.
+NV_KEY=/usr/share/tensoros/TensorOS-key.cer
+NV_ENROLL_PW=tensoros
+cmd_nvidia() {
+  case "$1" in
+    ''|status)
+      echo "GPU        : $(cat "$RUN/gpu_status" 2>/dev/null)"
+      echo "Secure Boot: $(mokutil --sb-state 2>/dev/null || echo unknown)"
+      if [ -f "$NV_KEY" ]; then
+        case "$(mokutil --test-key "$NV_KEY" 2>&1)" in
+          *"already enrolled"*) echo "TensorOS key: enrolled (the NVIDIA driver is trusted)" ;;
+          *"enrollment request"*|*"to be enrolled"*) echo "TensorOS key: enrollment requested: reboot and confirm it in MokManager" ;;
+          *) echo "TensorOS key: not enrolled (needed only with Secure Boot on: tensor nvidia enroll)" ;;
+        esac
+      fi ;;
+    enroll)
+      [ -f "$NV_KEY" ] || die "no TensorOS key in this build ($NV_KEY)"
+      case "$(mokutil --test-key "$NV_KEY" 2>&1)" in
+        *"already enrolled"*) echo "The TensorOS key is already enrolled. If the GPU still isn't used, reboot."; return 0 ;;
+      esac
+      echo "This asks the PC's firmware to trust the TensorOS key, which signs TensorOS's"
+      echo "NVIDIA driver. Nothing else changes; you can remove the key again the same way."
+      printf '%s\n%s\n' "$NV_ENROLL_PW" "$NV_ENROLL_PW" | mokutil --import "$NV_KEY" >/tmp/mokutil.log 2>&1 \
+        || die "mokutil couldn't request the enrollment: $(tail -n 2 /tmp/mokutil.log | tr '\n' ' ')"
+      echo
+      echo "Requested. Now reboot. Before TensorOS starts, a blue screen appears:"
+      echo "  1. \"Perform MOK management\": press any key"
+      echo "  2. Enroll MOK -> Continue -> Yes"
+      echo "  3. Password: $NV_ENROLL_PW"
+      echo "  4. Reboot. From then on the NVIDIA GPU is used, on every boot."
+      echo "(Alternative without this tool: MokManager -> Enroll key from disk -> TENSOROS -> TensorOS-key.cer)"
+      ;;
+    *) die "usage: tensor nvidia [status|enroll]" ;;
+  esac
+}
+
 cmd_key() {
   [ -f "$RUN/api_key" ] || die "no API key yet (config error? see: tensor status)"
   cat "$RUN/api_key"; echo
@@ -398,7 +440,8 @@ case "$1" in
   chat)    cmd_chat ;;
   key)     cmd_key ;;
   wifi)    shift; cmd_wifi "$@" ;;
+  nvidia)  shift; cmd_nvidia "$@" ;;
   bench)   shift; exec /usr/lib/tensoros/tensor-bench "$@" ;;
-  -h|--help|help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see: tensor help)" ;;
 esac

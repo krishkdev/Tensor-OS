@@ -25,6 +25,37 @@ failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' |
 [ -z "$failed" ] && ok "no failed systemd units" || smoke "failed systemd units: $failed"
 ok "Secure Boot: $(cat "$RUN/secureboot")"
 case "$(cat /proc/cmdline)" in *boot=live*) ;; *) smoke "not booted through live-boot" ;; esac
+
+# NVIDIA driver signature (D2). A VM has no NVIDIA GPU, so loading the driver
+# fails either way; how it fails shows whether the kernel trusts its signature:
+#   key enrolled (or Secure Boot off): signature accepted, then "No such device"
+#   Secure Boot on, key not enrolled:  refused before it runs, "Key was rejected"
+# The kernel logs the enrolled TensorOS key when it loads shim's key list at boot.
+nvko=$(modinfo -n nvidia 2>/dev/null)
+if [ -z "$nvko" ]; then
+  smoke "the NVIDIA kernel module is not in the image"
+elif [ -d /proc/driver/nvidia/gpus ]; then
+  ok "NVIDIA driver loaded: $(cat "$RUN/gpu_status")"
+else
+  [ "$(modinfo -F signer "$nvko")" = "TensorOS development signing key" ] || smoke "nvidia.ko is not signed with the TensorOS key"
+  enrolled=$(dmesg | grep -c "X.509 cert 'TensorOS")
+  out=$(insmod "$nvko" 2>&1); rmmod nvidia 2>/dev/null
+  sb_on=0; grep -q '^on' "$RUN/secureboot" && sb_on=1
+  case "$sb_on/$enrolled/$out" in
+    1/0/*"Key was rejected"*|1/0/*"Required key not available"*|1/0/*"Operation not permitted"*) ok "NVIDIA driver refused without the TensorOS key (Secure Boot on, key not enrolled), as it must be" ;;
+    1/0/*)                    smoke "Secure Boot on and the key not enrolled, but the driver wasn't refused for its signature: $out" ;;
+    */*"Key was rejected"*|*/*"Required key not available"*|*/*"Operation not permitted"*) smoke "the kernel rejected the NVIDIA driver's signature (key enrolled: $enrolled): $out" ;;
+    1/*)                      ok "NVIDIA driver signature accepted (TensorOS key enrolled, Secure Boot on); no GPU here: ${out##*: }" ;;
+    *)                        ok "NVIDIA driver loads with Secure Boot off; no GPU here: ${out##*: }" ;;
+  esac
+fi
+# tensoros.smoke=nvsig: only the signature check above (it needs UEFI runtime
+# services, which the full VM self-test turns off), then power off.
+case " $(cat /proc/cmdline) " in *" tensoros.smoke=nvsig "*)
+  ok "TensorOS key in the kernel's trusted keys: $(dmesg | grep -c "X.509 cert 'TensorOS")"
+  [ "$fail" = 0 ] && echo "TENSOROS_SMOKE_PASS" || echo "TENSOROS_SMOKE_FAIL"
+  sync; systemctl --no-block poweroff; exit 0 ;;
+esac
 findmnt -n -o FSTYPE / | grep -q overlay && ok "root is the read-only image + RAM overlay ($(findmnt -n -o SOURCE /run/live/medium 2>/dev/null))" \
   || smoke "root filesystem is not the live overlay: $(findmnt -n -o FSTYPE,SOURCE /)"
 

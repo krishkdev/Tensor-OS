@@ -1,6 +1,32 @@
 # Plan: moving TensorOS onto a Debian 13 base
 
-Status: **decided 2026-11-17. D1 built and passing in QEMU (2026-11-17);** D2–D5 not started.
+Status: **decided 2026-11-17. D1 and D2 built and passing in QEMU (2026-11-17);** D3–D5 not started.
+
+### D2 result (2026-11-17)
+* `scripts/debian/05_nvidia.sh`: NVIDIA 620.70.06 open modules compiled in a
+  throwaway Debian 13 build environment (mmdebstrap, Debian's GCC 14 and headers
+  for the exact kernel), stripped and signed with the TensorOS key outside it.
+  It also fixes the kernel version: `10_rootfs.sh` installs exactly that kernel
+  (`linux-image-<krel>`, not the meta package) and checks it.
+* Debian's kernel trusts any key enrolled in shim's list for modules
+  (`INTEGRITY_MACHINE_KEYRING=y`, no CA requirement); signatures are enforced
+  only with Secure Boot on (lockdown). Debian splits headers into `-common`
+  (NVIDIA's `SYSSRC`) and `-amd64` (`SYSOUT`); pointing both at `-amd64` makes
+  NVIDIA's feature checks fail silently (`stdarg.h` not found).
+* Runtime: nouveau blacklisted; `tensor-boot` loads `nvidia` + `nvidia-uvm`,
+  makes `/dev/nvidia*`, and explains failures. Secure Boot on without the key:
+  "press n on the status screen (or: tensor nvidia enroll)", which runs
+  `mokutil --import` (one-time confirmation password in MokManager); the stick
+  also carries `TensorOS-key.cer` and `SECURE-BOOT.txt` for "Enroll key from
+  disk". Without a usable NVIDIA GPU, `modprobe nvidia` is made a no-op (libcuda
+  would otherwise retry it in a loop).
+* QEMU proof of both sides: with the key enrolled the kernel loads it and accepts
+  the driver's signature (then "No such device": no GPU in a VM); with nothing
+  enrolled it refuses it, and TensorOS runs on the CPU. The enrolled case needs
+  UEFI runtime services (the kernel loads enrolled keys through them), which the
+  normal VM self-test turns off for the WSL2/KVM SMM bug, so it runs as its own
+  short check without KVM: `NO_KVM=1 GRUB_KEY=n SECURE_BOOT=1 scripts/run_qemu.sh --usb --smoke`.
+* Not yet: a real NVIDIA GPU (the Nitro), the MokManager confirmation on a real PC.
 
 ### D1 result (2026-11-17)
 * Build: `bash scripts/debian/build_all.sh` (`scripts/debian/10_rootfs.sh` →

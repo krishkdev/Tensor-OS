@@ -53,6 +53,37 @@ cp "$D/vmlinuz" "$BOOTDIR/live/vmlinuz"
 cp "$D/initrd.img" "$BOOTDIR/live/initrd.img"
 cp "$D/filesystem.squashfs" "$BOOTDIR/live/filesystem.squashfs"
 printf 'TensorOS %s (Debian base)\n' "$VERSION" > "$BOOTDIR/tensoros.id"
+# The TensorOS key, for NVIDIA PCs with Secure Boot on (the NVIDIA driver is
+# signed with it): `tensor nvidia enroll` on TensorOS, or MokManager's
+# "Enroll key from disk" with this file.
+SB_KEY="${SB_KEY_DIR:-$BUILD_DIR/keys}/${SB_KEY_NAME:-tensoros-dev}"
+[[ -f "$SB_KEY.cer" ]] || die "Missing $SB_KEY.cer; run scripts/01a_secureboot.sh"
+cp "$SB_KEY.cer" "$BOOTDIR/TensorOS-key.cer"
+sed 's/$/\r/' > "$BOOTDIR/SECURE-BOOT.txt" <<EOF
+TensorOS and Secure Boot
+========================
+
+TensorOS boots with Secure Boot on, on any PC: its boot chain is Debian's,
+which every PC trusts. Nothing to do.
+
+Only on PCs with an NVIDIA GPU: TensorOS's NVIDIA driver is signed with the
+TensorOS key, and with Secure Boot on the PC must trust that key once.
+Without it, TensorOS still works, on the CPU, and says so.
+
+The easy way: on TensorOS's status screen press n (or run: tensor nvidia enroll),
+then reboot. A blue screen appears before TensorOS starts:
+  "Perform MOK management" -> Enroll MOK -> Continue -> Yes ->
+  password: tensoros -> Reboot.
+
+Or from the blue screen directly: Enroll key from disk -> TENSOROS ->
+TensorOS-key.cer -> Continue -> Yes -> Reboot.
+
+The key's SHA-1 fingerprint (MokManager shows it under "View key"):
+$(openssl x509 -inform DER -in "$SB_KEY.cer" -noout -fingerprint -sha1 | cut -d= -f2)
+
+To remove it later: MokManager (or Linux "mokutil --delete") can delete it.
+With Secure Boot off, none of this is needed.
+EOF
 # Licenses of what the stick redistributes (the same as stage 1).
 for p in "nvidia-stage usr/share/doc/nvidia-driver/LICENSE NVIDIA-driver-LICENSE.txt" \
          "llama-stage usr/share/doc/cuda/EULA.txt NVIDIA-CUDA-EULA.txt" \

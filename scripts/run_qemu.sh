@@ -29,6 +29,7 @@
 #                Debian base: Debian's signed chain needs no enrollment).
 #   FIRMWARE (--usb): uefi (default) or bios = legacy BIOS boot (SeaBIOS)
 #   USB_IMAGE (--usb): the stick to boot (default: the test image from 06_build_usb.sh)
+#   NO_KVM=1: software emulation (slow; but no KVM SMM bug under WSL2, so UEFI runtime services work)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -132,7 +133,7 @@ TIMEOUT="${SMOKE_TIMEOUT:-$TIMEOUT_DEFAULT}"
 
 APPEND="console=ttyS0 panic=-1 ${KERNEL_APPEND:-}"
 ACCEL=()
-if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+if [[ -r /dev/kvm && -w /dev/kvm && "${NO_KVM:-0}" != 1 ]]; then
   # QEMU_CPU picks an older CPU model to test CPUs without AVX2/AVX, e.g.
   # QEMU_CPU=Westmere (SSE4.2, no AVX) or QEMU_CPU=SandyBridge (AVX, no AVX2).
   ACCEL=(-enable-kvm -cpu "${QEMU_CPU:-host}")

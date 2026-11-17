@@ -17,16 +17,54 @@ echo "tensor_boot_start $(now)" > "$RUN/boot_times"
 # --- GPU -------------------------------------------------------------------------
 # GPU drivers load asynchronously; give udev a moment to finish.
 udevadm settle -t 15 2>/dev/null
+# NVIDIA: our signed open modules (scripts/debian/05_nvidia.sh). udev loads
+# nvidia.ko for an NVIDIA GPU by itself; here we load it explicitly to catch the
+# reason when it fails, add nvidia-uvm (CUDA needs it), and make /dev/nvidia*.
+NV_PCI=$(lspci -n 2>/dev/null | awk '$2 ~ /^03/ && $3 ~ /^10de:/ {print $3; exit}')
+nvidia_nodes() {
+  [ -e /dev/nvidiactl ] || mknod -m 666 /dev/nvidiactl c 195 255
+  i=0; for g in /proc/driver/nvidia/gpus/*; do
+    [ -e "$g" ] || continue
+    [ -e "/dev/nvidia$i" ] || mknod -m 666 "/dev/nvidia$i" c 195 "$i"; i=$((i + 1))
+  done
+  uvm=$(awk '$2 == "nvidia-uvm" {print $1}' /proc/devices)
+  if [ -n "$uvm" ]; then
+    [ -e /dev/nvidia-uvm ] || mknod -m 666 /dev/nvidia-uvm c "$uvm" 0
+    [ -e /dev/nvidia-uvm-tools ] || mknod -m 666 /dev/nvidia-uvm-tools c "$uvm" 1
+  fi
+}
 if has_opt tensoros.nogpu=1; then
   GPU_STATUS="not used: CPU only was chosen in the boot menu"
   touch "$RUN/force_cpu"
-elif ls /proc/driver/nvidia/gpus/* >/dev/null 2>&1; then
-  GPU_STATUS=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -1)
-  GPU_STATUS=${GPU_STATUS:-"NVIDIA driver loaded, nvidia-smi failed"}
-elif lspci -n 2>/dev/null | awk '$2 ~ /^03/ && $3 ~ /^10de:/' | grep -q .; then
-  GPU_STATUS="NVIDIA GPU found, but no NVIDIA driver is loaded (the Debian base gets its NVIDIA driver in D2)"
+elif [ -n "$NV_PCI" ]; then
+  err=$(modprobe nvidia 2>&1)
+  if [ -d /proc/driver/nvidia/gpus ] && ls /proc/driver/nvidia/gpus/* >/dev/null 2>&1; then
+    modprobe nvidia-uvm 2>/dev/null
+    nvidia_nodes
+    GPU_STATUS=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -1)
+    GPU_STATUS=${GPU_STATUS:-"NVIDIA driver loaded, nvidia-smi failed"}
+  else
+    case "$err" in
+      *"Key was rejected"*|*"Required key not available"*|*"Operation not permitted"*)
+        # Secure Boot on and the TensorOS key not enrolled yet: the driver is signed with it.
+        GPU_STATUS="NVIDIA GPU $NV_PCI found, but Secure Boot doesn't trust its driver yet: enroll the TensorOS key once (press n on the status screen, or: tensor nvidia enroll)"
+        touch "$RUN/nvidia_needs_key" ;;
+      *)
+        if dmesg | grep -qF -e 'is not supported by open' -e 'System Processor (GSP)'; then
+          GPU_STATUS="NVIDIA GPU $NV_PCI is too old for TensorOS's driver (needs RTX 20-series / Turing or newer)"
+        else
+          GPU_STATUS="NVIDIA driver failed to load for GPU $NV_PCI: ${err:-see dmesg | grep NVRM}"
+        fi ;;
+    esac
+  fi
 else
   GPU_STATUS="no NVIDIA GPU found"
+fi
+# Without a working NVIDIA GPU, NVIDIA's libcuda runs "modprobe nvidia" by itself,
+# over and over, filling the log with driver errors. Make that a no-op.
+if ! [ -e /dev/nvidiactl ]; then
+  mkdir -p /run/modprobe.d
+  printf 'install nvidia /bin/false\ninstall nvidia-uvm /bin/false\n' > /run/modprobe.d/tensoros-no-nvidia.conf
 fi
 echo "$GPU_STATUS" > "$RUN/gpu_status"
 

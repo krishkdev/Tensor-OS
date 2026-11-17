@@ -108,6 +108,9 @@ draw() {
     CPU,*) row "Compute" "$RED>>> RUNNING ON CPU <<<$R ${compute#CPU, }" ;;
     *)     row "Compute" "$compute" ;;
   esac
+  # NVIDIA GPU present, Secure Boot on, TensorOS key not enrolled yet (Debian base).
+  [ -f "$RUN/nvidia_needs_key" ] && \
+    line "            ${YELLOW}NVIDIA GPU found: press n to let Secure Boot trust its driver (once)${R}"
   row "Memory"   "$ram${VRAM:+   $VRAM}"
   case "$net" in
     NO\ NETWORK*) row "Network" "$RED$net$R"
@@ -150,6 +153,12 @@ while true; do
              trap - INT QUIT TSTP; bash -l; trap '' INT QUIT TSTP
              printf '\e[2J' ;;
       k|K)   SHOW_KEY=$(( 1 - SHOW_KEY )) ;;
+      n|N)   printf '\e[2J\e[H\e[?25h'; echo "NVIDIA driver and Secure Boot"; echo
+             tensor nvidia enroll
+             if confirm "Reboot now to confirm it in the blue MokManager screen?"; then
+               printf '\e[2J\e[H\e[?25hRebooting.\n'; sync; systemctl reboot
+             fi
+             printf '\e[2J' ;;
       w|W)   printf '\e[2J\e[H\e[?25h'; echo "Wi-Fi setup"; echo
              trap - INT; tensor wifi; trap '' INT; pause; printf '\e[2J' ;;
       c|C)   printf '\e[2J\e[H\e[?25h'; trap - INT; tensor chat; trap '' INT; printf '\e[2J' ;;
