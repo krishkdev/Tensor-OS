@@ -56,8 +56,11 @@ echo starting > "$RUN/inferenced.state"
 # --log-verbosity 4: this llama.cpp only logs "offloaded N/M layers to GPU" (shown
 # on the banner and in tensor status) at trace level. It also logs ~30 lines per
 # request, which is fine: the service log is in RAM, capped at ~8 MB (log/config).
+# --metrics: Prometheus-style /metrics (API key required, like every endpoint),
+# used by the status screen; later also for fleet monitoring.
 exec "$LLAMA_SERVER" \
   --log-verbosity 4 \
+  --metrics \
   --model "$MODEL_PATH" \
   --alias "$MODEL_NAME" \
   --host "$HOST" \

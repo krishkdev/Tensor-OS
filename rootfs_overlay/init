@@ -562,6 +562,10 @@ write_hw_report
 } > /run/tensoros/boot_times
 
 # --- Banner ------------------------------------------------------------------
+# Also kept in /run/tensoros/boot-screen.txt: the status screen (tensor-console)
+# takes the display over after boot and shows it again on 'b'.
+echo "$CONFIG_STATUS" > /run/tensoros/config_status
+{
 cat /etc/tensoros-banner
 echo "  $(cat /etc/tensoros-release) | kernel $(uname -r)"
 echo "  kernel -> /init : ${T_INIT}s"
@@ -583,6 +587,7 @@ case "$COMPUTE_STATUS" in
   *)     echo "  compute         : $COMPUTE_STATUS" ;;
 esac
 echo
+} 2>&1 | tee /run/tensoros/boot-screen.txt
 
 # --- Services ------------------------------------------------------------------
 # From now on the screen belongs to the banner, the API-ready message and the
@@ -841,14 +846,31 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
   poweroff -f
 fi
 
+# --- Console ----------------------------------------------------------------------
+# On a screen (/dev/console is a virtual terminal): the status screen
+# (tensor-console) takes over after boot, with a shell one key away. On a serial
+# console (VMs, servers with a serial line) it would only fill the log with
+# redraws, so there it's the plain shell as before. /proc/consoles marks the one
+# /dev/console is with "C".
+console_is_screen() {
+  # e.g. "tty0   -WU (EC p  )   4:7": the flags in parentheses; C = /dev/console
+  awk 'match($0, /\([^)]*\)/) && substr($0, RSTART, RLENGTH) ~ /C/ { print $1 }' /proc/consoles 2>/dev/null \
+    | grep -q '^tty[0-9]'
+}
+# PID 1 must never exit, or the kernel panics: both loops respawn what they run.
+# cttyhack (BusyBox) gives it a real controlling terminal, so Ctrl-C works.
+if console_is_screen; then
+  announce >> /run/tensoros/boot-screen.txt 2>&1 &
+  sleep 2   # a moment to read the end of the boot screen
+  while true; do
+    setsid /usr/lib/tensoros/busybox cttyhack /usr/lib/tensoros/tensor-console
+    sleep 1
+  done
+fi
 announce &
-
-# --- Debug shell -------------------------------------------------------------------
-# PID 1 must never exit, or the kernel panics. Respawn the shell if it exits.
-echo "Debug shell. Useful: 'sv status /run/service/*', 'cat /run/tensoros/log/inferenced/current',"
+echo "Debug shell. Useful: 'tensor status', 'tensor logs', 'sv status /run/service/*',"
 echo "'nvidia-smi', 'poweroff -f'."
 while true; do
-  # cttyhack (BusyBox) gives the shell a real controlling terminal, so Ctrl-C works.
   setsid /usr/lib/tensoros/busybox cttyhack /bin/bash -l
   echo "[init] shell exited, restarting"
   sleep 1

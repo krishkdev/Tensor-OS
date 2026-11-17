@@ -1,0 +1,161 @@
+#!/bin/bash
+# tensor-console: the status screen on the machine's own display.
+#
+# Started by /init on a screen console after boot (on a serial console /init
+# keeps a plain shell). Shows what matters at a glance: is the API up, where to
+# connect, which model on which hardware, network, memory, activity. Everything
+# else is one key away:
+#   Enter shell   k API key   c chat   l server log   b boot screen
+#   r restart the inference server   p power off
+# It redraws in place every 2 s. The shell returns here when you type `exit`.
+
+RUN=/run/tensoros
+REFRESH=2
+SHOW_KEY=0
+[ -f "$RUN/api_key_new" ] && SHOW_KEY=1   # first boot: the key is shown until a key is pressed
+
+# Colors (the Linux console understands these ANSI codes).
+B=$'\e[1m'; D=$'\e[2m'; R=$'\e[0m'
+GREEN=$'\e[1;32m'; YELLOW=$'\e[1;33m'; RED=$'\e[1;31m'; INV=$'\e[7m'
+# Badges: dark text on a colored background (readable on every console).
+BADGE_OK=$'\e[1;30;42m'; BADGE_WAIT=$'\e[1;30;43m'; BADGE_BAD=$'\e[1;37;41m'
+ESC=$'\e'
+EL=$'\e[K'   # clear to end of line, so redraws don't flicker or leave leftovers
+
+trap '' INT QUIT TSTP   # Ctrl-C here does nothing; the shell has its own
+cleanup() { printf '\e[?25h\e[0m'; }
+trap cleanup EXIT
+
+envv() { [ -f "$RUN/runtime.env" ] && sed -n "s/^$1='\\(.*\\)'\$/\\1/p" "$RUN/runtime.env"; }
+val() { cat "$RUN/$1" 2>/dev/null; }
+
+COLS=80
+term_size() { COLS=$(stty size 2>/dev/null | awk '{print $2}'); [ "${COLS:-0}" -ge 40 ] 2>/dev/null || COLS=80; }
+fit() {   # one screen line, no wrapping; color codes take no space on screen
+  local max=$(( COLS - 2 )) plain
+  plain=$(printf "%s" "$1" | sed "s/${ESC}\[[0-9;?]*[A-Za-z]//g")
+  if [ "${#plain}" -le "$max" ]; then printf "%s" "$1"; else printf "%s" "$plain" | cut -c1-$max; fi
+}
+line() { printf '%s%s%s\n' "$1" "$R" "$EL"; }   # always end with colors reset
+rule() { line "$D$(printf '%*s' $(( COLS - 2 )) '' | tr ' ' '-')$R"; }
+row() { line "  $B$(printf '%-9s' "$1")$R $(fit "$2")"; }   # row <label> <text>
+
+VRAM=""; VRAM_AT=0
+gpu_mem() {   # nvidia-smi is slow-ish: every 10 s at most
+  local now; now=$(cut -d. -f1 /proc/uptime)
+  if [ $(( now - VRAM_AT )) -ge 10 ]; then
+    VRAM_AT=$now
+    VRAM=$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null \
+           | head -1 | awk -F', *' '$1 ~ /^[0-9]+$/ {printf "%.1f / %.1f GB VRAM", $1/1024, $2/1024}')
+  fi
+}
+
+draw() {
+  term_size
+  local port host ip url state color api model size compute net ram up activity key key_line err
+  port=$(envv PORT); port=${port:-8080}
+  ip=$(val lan_ip)
+  if [ "$(envv ALLOW_LAN)" = false ] || [ -z "$ip" ]; then host=127.0.0.1; else host=$ip; fi
+  url="http://$host:$port"
+
+  case "$(curl -s -o /dev/null -m 2 -w '%{http_code}' "http://127.0.0.1:$port/health" 2>/dev/null)" in
+    200) state=READY;   color=$GREEN; badge=$BADGE_OK ;;
+    503) state=LOADING; color=$YELLOW; badge=$BADGE_WAIT ;;
+    *)   state=DOWN;    color=$RED; badge=$BADGE_BAD ;;
+  esac
+  if [ ! -f "$RUN/config.ok" ]; then state="CONFIG ERROR"; color=$RED; badge=$BADGE_BAD; err=$(val error); fi
+  [ "$state" = DOWN ] && err=$(val inferenced.error)
+  [ "$state" = DOWN ] && [ -z "$err" ] && err="starting the inference server..."
+
+  model=$(envv MODEL_NAME); size=$(du -h "$(envv MODEL_PATH)" 2>/dev/null | cut -f1)
+  compute=$(val compute.actual); compute=${compute:-$(val compute)}
+  # "GPU: ... | layers on GPU 37/37 | CPU variant zen4" -> "GPU: ..., 37/37 layers on GPU";
+  # on the CPU the layer count says nothing, so it goes.
+  compute=$(printf '%s' "$compute" | sed -e 's/ | layers on GPU 0\( |\|$\)/\1/' \
+    -e 's/ | layers on GPU \([0-9]*\/[0-9]*\)/, \1 layers on GPU/' -e 's/ | CPU variant \(.*\)/, CPU code \1/')
+  net=$(val net_status)
+  ram=$(free -m | awk '/^Mem:/ {printf "%.1f / %.1f GB RAM", $3/1024, $2/1024}')
+  gpu_mem
+  up=$(awk '{s = int($1); printf "up %dh %02dm", s / 3600, (s % 3600) / 60}' /proc/uptime)
+
+  activity=""
+  if [ "$state" = READY ]; then
+    activity=$(curl -s -m 2 -H "Authorization: Bearer $(val api_key)" "http://127.0.0.1:$port/metrics" 2>/dev/null | awk '
+      /^llamacpp:tokens_predicted_total / { gen = $2 } /^llamacpp:prompt_tokens_total / { pr = $2 }
+      /^llamacpp:predicted_tokens_seconds / { tps = $2 } /^llamacpp:requests_processing / { busy = $2 }
+      END { if (gen == "") exit
+            printf "%s request(s) running; %d tokens generated, %d prompt tokens read", busy + 0, gen, pr
+            if (tps > 0) printf "; %.1f tokens/s", tps }')
+  fi
+
+  # --- draw ---
+  printf '\e[H\e[?25l'
+  local title; title=" $(cat /etc/tensoros-release 2>/dev/null)  |  $(hostname)  |  $up"
+  line "$INV$B$(printf '%-*s' $(( COLS - 1 )) "$(fit "$title")")"
+  line ""
+  line "  ${badge} API ${state} ${R}  $(fit "$B$url/v1$R   (OpenAI-compatible; web chat at $url)")"
+  [ -n "$err" ] && line "  ${color}$(fit "$err")${R}"
+  line ""
+  if [ "$SHOW_KEY" = 1 ] && [ -f "$RUN/api_key" ]; then
+    key_line="$YELLOW$(val api_key)$R"
+    [ -f "$RUN/api_key_new" ] && key_line="$key_line  ${D}(new: note it down)$R"
+  else
+    key_line="press ${B}k${R} to show  ${D}(also in .tensoros/api_key on the USB)$R"
+  fi
+  row "API key"  "$key_line"
+  row "Model"    "${model:-not set}${size:+ ($size)}"
+  case "$compute" in
+    CPU,*) row "Compute" "$RED>>> RUNNING ON CPU <<<$R ${compute#CPU, }" ;;
+    *)     row "Compute" "$compute" ;;
+  esac
+  row "Memory"   "$ram${VRAM:+   $VRAM}"
+  case "$net" in
+    NO\ NETWORK*) row "Network" "$RED$net$R" ;;
+    *)            row "Network" "$net" ;;
+  esac
+  row "SSH"      "$(val ssh_status)"
+  row "Security" "Secure Boot $(val secureboot | cut -d';' -f1)"
+  [ -n "$activity" ] && row "Activity" "$activity"
+  line ""
+  rule
+  line "  $(fit "Connect from any device on this network:")"
+  line "    $(fit "browser:  $url")"
+  line "    $(fit "code:     base_url=\"$url/v1\", api_key=<the API key>  (OpenAI SDK, LangChain, curl)")"
+  rule
+  # Recent events (server starts, crashes, restarts): the last few lines of the
+  # event log on the USB, so a restart loop is visible at a glance.
+  if [ -s /data/.tensoros/events.log ]; then
+    line "  ${D}Recent events:${R}"
+    tail -n 4 /data/.tensoros/events.log | tr -d '\r' | while IFS= read -r ev; do line "  $D$(fit "$ev")$R"; done
+    rule
+  fi
+  line "  $(fit "${B}Enter${R} shell  ${B}k${R} key  ${B}c${R} chat  ${B}l${R} log  ${B}b${R} boot screen  ${B}r${R} restart server  ${B}p${R} power off")"
+  printf '\e[J'   # clear whatever is below (e.g. after a shorter redraw)
+}
+
+pause() { printf '\n%sPress any key to go back.%s' "$D" "$R"; read -rsn1; }
+confirm() { printf '\e[2J\e[H\n  %s %s[y/N] %s' "$1" "$B" "$R"; local a; read -rsn1 a; echo; [ "$a" = y ] || [ "$a" = Y ]; }
+
+printf '\e[2J'
+while true; do
+  draw
+  if read -rsn1 -t "$REFRESH" k; then
+    [ -f "$RUN/api_key_new" ] && [ "$SHOW_KEY" = 1 ] && SHOW_KEY=0 && [ "$k" != k ] && continue
+    case "$k" in
+      ''|s)  printf '\e[2J\e[H\e[?25h'
+             echo "TensorOS shell. Type 'exit' to go back to the status screen."
+             echo "Useful: tensor status | tensor logs | tensor chat | tensor bench | nvidia-smi"
+             echo
+             trap - INT QUIT TSTP; bash -l; trap '' INT QUIT TSTP
+             printf '\e[2J' ;;
+      k|K)   SHOW_KEY=$(( 1 - SHOW_KEY )) ;;
+      c|C)   printf '\e[2J\e[H\e[?25h'; trap - INT; tensor chat; trap '' INT; printf '\e[2J' ;;
+      l|L)   printf '\e[2J\e[H\e[?25h'; less +G "$RUN/log/inferenced/current"; printf '\e[2J' ;;
+      b|B)   printf '\e[2J\e[H\e[?25h'; less "$RUN/boot-screen.txt"; printf '\e[2J' ;;
+      r|R)   if confirm "Restart the inference server (re-reads tensoros.conf)?"; then tensor restart; pause; fi
+             printf '\e[2J' ;;
+      p|P)   if confirm "Power off this machine?"; then printf '\e[2J\e[H\e[?25hPowering off.\n'; sync; poweroff -f; fi
+             printf '\e[2J' ;;
+    esac
+  fi
+done

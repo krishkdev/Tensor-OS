@@ -118,9 +118,14 @@ tensor models                                       # list what's on the stick
 tensor use models/Qwen3-8B-Q6_K.gguf                 # switch to it
 ```
 
-## 5. On the machine: the `tensor` command
+## 5. On the machine: the status screen and the `tensor` command
 
-On the TensorOS console (press Enter for a shell), or over SSH:
+After boot, the machine's screen shows a status page: whether the API is ready,
+the URL to connect to, the model, GPU or CPU, memory, network and recent events.
+Keys: **Enter** shell, **k** show the API key, **c** chat, **l** server log,
+**b** the boot screen again, **r** restart the inference server, **p** power off.
+
+In the shell (or over SSH):
 
 | Command | What it does |
 |---|---|
