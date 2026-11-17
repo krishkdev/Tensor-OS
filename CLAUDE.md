@@ -22,6 +22,7 @@ TensorOS becomes an **AI-first OS**: an assistant that runs in the background an
 * **It suggests, the user decides:** small models are confidently wrong at times, so decisions show their reasons and stay the user's.
 * **Audience order:** **A. developers first** (now: they accept Linux and USB boot). **B. small offices that need privacy** (clinics, law firms, accountants): only once the GUI is production-ready, because Linux isn't friendly enough for non-developers before that. Normal consumers don't install operating systems; if they are ever targeted, it's through preinstalled hardware or an assistant app on the OS they already have.
 * **Order of work:** prove the engine on real hardware → AI layer services (context, memory, permissions, actions) usable through an API → GUI shell → then B.
+* **AI layer design draft:** `docs/design/ai-layer.md` (2026-11-17; not built yet). Key rules: the model proposes, a non-AI broker enforces permissions; outside content is untrusted data; actions with outside effects need confirmation; personal memory requires the encrypted state partition first.
 
 ### Stage 1: the appliance (decided 2026-11-15; still the current product)
 * **What it is:** a **usable AI appliance**, not a general-purpose OS. No package manager, no desktop, no installing apps. Like a router or NAS: it does one job, and ships with the tools needed to operate, inspect and fix it.
