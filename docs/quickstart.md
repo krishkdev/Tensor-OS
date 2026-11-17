@@ -6,6 +6,8 @@ normal PC again.
 
 ## 1. Boot
 
+(No stick yet? Write an image first: [flashing.md](flashing.md).)
+
 1. Plug the TensorOS USB stick into the PC and connect it to your network: an
    Ethernet cable, or Wi-Fi (see **Wi-Fi** below).
 2. Start the PC, open the boot menu (often F12, F11, F8 or Esc), and pick the USB

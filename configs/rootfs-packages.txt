@@ -46,3 +46,7 @@ jq
 libvulkan1
 mesa-vulkan-drivers
 vulkan-tools      # vulkaninfo: /init uses it to tell graphics cards from integrated GPUs
+# Flashable images (Phase 4): first boot grows the data partition to the whole
+# stick (sfdisk, partx from util-linux; mkfs.exfat).
+fdisk
+exfatprogs

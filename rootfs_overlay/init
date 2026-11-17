@@ -191,6 +191,62 @@ echo /bin/false > /proc/sys/kernel/modprobe
 # is one-way, and also hardens the appliance (no new kernel code after boot).
 echo 1 > /proc/sys/kernel/modules_disabled
 
+# --- First boot of a flashed image: grow the data partition to the whole stick ---
+# Flashable images (07_build_images.sh) carry a small exFAT data partition with
+# the marker .tensoros-expand, so the download stays small. The stick is
+# usually much bigger. On the first boot: copy the partition's files to RAM,
+# extend partition 2 to the end of the stick, format it again (exFAT, same
+# label), copy the files back and compare every one. Then the marker goes.
+# Without enough free RAM it waits for a later boot (TensorOS works either
+# way; only part of the stick is used meanwhile). Drives written by
+# write_usb.ps1 never have the marker.
+EXPAND_STATUS=""
+expand_data() {   # expand_data <data partition device>
+  local dev=$1 part disk start size total used avail need src=/run/expand-src ram=/run/expand-ram
+  part=${dev##*/}
+  [ "$(cat "/sys/class/block/$part/partition" 2>/dev/null)" = 2 ] || return 0
+  disk=$(basename "$(readlink -f "/sys/class/block/$part/..")")
+  [ -b "/dev/$disk" ] || return 0
+  start=$(cat "/sys/class/block/$part/start"); size=$(cat "/sys/class/block/$part/size")
+  total=$(cat "/sys/block/$disk/size")
+  # Worth it only with at least 1 GiB (2097152 sectors) free after the partition.
+  [ $(( total - start - size )) -ge 2097152 ] || return 0
+  mkdir -p "$src"
+  mount -t exfat -o ro "$dev" "$src" 2>/dev/null || return 0
+  if [ ! -f "$src/.tensoros-expand" ]; then umount "$src"; return 0; fi
+  used=$(du -sk "$src" | cut -f1)
+  avail=$(awk '/^MemAvailable/ {print $2}' /proc/meminfo)
+  need=$(( used + 1048576 ))   # the files + 1 GiB left for the system
+  if [ "$avail" -lt "$need" ]; then
+    EXPAND_STATUS="not grown to the whole stick yet: that needs $((need / 1024)) MB of free RAM, $((avail / 1024)) MB available (retried on the next boot)"
+    umount "$src"; return 0
+  fi
+  echo "  First boot: growing the data partition to the whole USB stick ($(( total / 2097152 )) GB)."
+  echo "  Copying $((used / 1024)) MB takes a few minutes. Don't turn the PC off."
+  mkdir -p "$ram"
+  mount -t tmpfs -o "size=$(( used + 65536 ))k,mode=0700" tmpfs "$ram"
+  if ! cp -r "$src/." "$ram/" || ! diff -rq "$src" "$ram" >/dev/null; then
+    EXPAND_STATUS="not grown: copying the files to RAM failed (nothing was changed)"
+    umount "$src"; umount "$ram"; return 0
+  fi
+  umount "$src"
+  # Partition 2 to the end of the disk (the BIOS boot code and partition 1 are
+  # kept), tell the kernel about the new size (partition 1 stays mounted), format.
+  if ! echo ',+' | sfdisk -q -N 2 --no-reread --no-tell-kernel "/dev/$disk" >/tmp/expand.log 2>&1 \
+     || ! partx -u --nr 2 "/dev/$disk" >>/tmp/expand.log 2>&1; then
+    EXPAND_STATUS="not grown: changing the partition table failed (see /tmp/expand.log; the data is unchanged)"
+    umount "$ram"; return 0
+  fi
+  if mkfs.exfat -L TENSOR_DATA "$dev" >>/tmp/expand.log 2>&1 && mount -t exfat "$dev" "$src" \
+     && cp -r "$ram/." "$src/" && sync && diff -rq "$ram" "$src" >/dev/null; then
+    rm -f "$src/.tensoros-expand"; sync; umount "$src"; umount "$ram"
+    EXPAND_STATUS="grown to the whole USB stick on this first boot"
+    return 0
+  fi
+  # Should not happen. The files are still in RAM: say so loudly.
+  EXPAND_STATUS="FAILED while copying the files back (see /tmp/expand.log). A copy is in $ram until power-off; re-flash the stick if files are missing"
+}
+
 # --- USB data partition --------------------------------------------------------
 DATA_STATUS="not found (no partition labelled TENSOR_DATA)"
 n=0
@@ -203,10 +259,11 @@ if [ -n "$DATA_DEV" ]; then
   # (Linux users, and the QEMU/VirtualBox test image). Detect the type first,
   # so the kernel doesn't log errors from trying the wrong filesystem.
   DATA_FS=$(blkid -o value -s TYPE "$DATA_DEV" 2>/dev/null)
+  [ "$DATA_FS" = exfat ] && expand_data "$DATA_DEV"
   case "$DATA_FS" in
     exfat|ext4)
       if mount -t "$DATA_FS" -o rw,noatime "$DATA_DEV" /data 2>/tmp/data-mount.log; then
-        DATA_STATUS="$DATA_DEV ($DATA_FS) on /data, $(df -h /data | awk 'NR==2{print $4}') free"
+        DATA_STATUS="$DATA_DEV ($DATA_FS) on /data, $(df -h /data | awk 'NR==2{print $4}') free${EXPAND_STATUS:+; $EXPAND_STATUS}"
       else
         DATA_STATUS="$DATA_DEV ($DATA_FS) found but mount failed (see /tmp/data-mount.log)"
       fi ;;
@@ -709,8 +766,12 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
       dropbearkey -t ed25519 -f /tmp/other_key >/dev/null 2>&1
       dbclient -y -i /tmp/other_key root@127.0.0.1 true </dev/null >/dev/null 2>&1 \
         && smoke "SSH accepted a key that is not in authorized_keys"
-    else
+    elif [ -f /data/.tensoros-test/ssh_key ]; then
       smoke "SSH is not enabled in the test image (ssh/authorized_keys)"
+    else
+      # A flashed release image has no test key (and no SSH until the user adds one).
+      if [ -n "$SSH_ON" ]; then s="on, with the user's key"; else s=off; fi
+      echo "SMOKE: SSH test skipped (no test key on this drive; SSH is $s)"
     fi
     reply=$(printf 'Say hi in one word. /no_think\n/exit\n' | tensor chat 2>&1)
     # (The "..." placeholder is overwritten with \r, so the answer isn't at a line start.)

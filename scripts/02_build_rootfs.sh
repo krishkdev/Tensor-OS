@@ -144,7 +144,8 @@ NEEDED_CMDS="sh bash mount umount mountpoint awk sed grep cut tr head od cat cp 
   wget curl sha256sum runsvdir runsv sv svlogd setsid poweroff reboot
   modprobe lspci lsusb xargs sort
   wpa_supplicant wpa_cli iw hostapd
-  dropbear dbclient dropbearkey dropbearconvert jq nano tensor vulkaninfo"
+  dropbear dbclient dropbearkey dropbearconvert jq nano tensor vulkaninfo
+  sfdisk partx mkfs.exfat diff du"
 missing_cmds=""
 for c in $NEEDED_CMDS; do
   grep -Eq " \./usr/(s?bin)/$c( |$)" "$listing" || missing_cmds="$missing_cmds $c"

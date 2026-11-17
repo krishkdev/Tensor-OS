@@ -53,8 +53,16 @@ TensorOS builds on Linux (developed on WSL2 Ubuntu 24.04). Build artifacts go to
 bash scripts/build_all.sh          # build everything, then run the VM self-test
 ```
 
-Write a USB stick from Windows (Administrator PowerShell; it shows the disks and
-asks you to type a confirmation before erasing anything):
+Flashable images (`tensoros-<version>-lite.img.xz` and `-ready.img.xz`, for Rufus,
+balenaEtcher or dd; see [docs/flashing.md](docs/flashing.md)):
+
+```
+bash scripts/07_build_images.sh    # -> ~/tensoros-build/images/
+bash scripts/test_images.sh        # optional: boot-test an image in VMs
+```
+
+Or write a USB stick directly from Windows (Administrator PowerShell; it shows the
+disks and asks you to type a confirmation before erasing anything):
 
 ```
 scripts\write_usb.ps1 -List
@@ -66,6 +74,7 @@ on screen, and connect.
 
 ## Documentation
 
+* [docs/flashing.md](docs/flashing.md): writing an image to a USB stick
 * [docs/quickstart.md](docs/quickstart.md): booting, the API, settings, models, SSH
 * [docs/hardware-test-nitro.md](docs/hardware-test-nitro.md): the real-hardware test checklist
 * [docs/third-party.md](docs/third-party.md): the third-party software TensorOS ships, and its licenses

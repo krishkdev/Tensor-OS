@@ -26,13 +26,14 @@
 #                and open MokManager; tamper = on, kernel swapped for an unsigned one:
 #                GRUB must refuse it. --smoke checks the refusals too.
 #   FIRMWARE (--usb): uefi (default) or bios = legacy BIOS boot (SeaBIOS)
+#   USB_IMAGE (--usb): the stick to boot (default: the test image from 06_build_usb.sh)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 KERNEL="$BUILD_DIR/bzImage"
 INITRD="$BUILD_DIR/initramfs.cpio.gz"
 ISO="$BUILD_DIR/tensoros-${VERSION:-v0.1}.iso"
-USBIMG="$BUILD_DIR/usb/tensoros-usb-test.img"
+USBIMG="${USB_IMAGE:-$BUILD_DIR/usb/tensoros-usb-test.img}"
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS_TEMPLATE=/usr/share/OVMF/OVMF_VARS_4M.fd
 OVMF_SB_CODE=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
