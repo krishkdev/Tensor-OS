@@ -41,7 +41,7 @@ if [ ! -f "$CONF" ]; then
 fi
 
 # --- Parse -------------------------------------------------------------------
-CFG_MODEL=""; CFG_PORT=8080; CFG_CONTEXT=8192; CFG_GPU_LAYERS=auto; CFG_ALLOW_LAN=true; CFG_API_KEY=""
+CFG_MODEL=""; CFG_PORT=8080; CFG_CONTEXT=8192; CFG_GPU_LAYERS=auto; CFG_GPU_INTEGRATED=false; CFG_ALLOW_LAN=true; CFG_API_KEY=""
 CFG_WIFI_SSID=""; CFG_WIFI_PASSWORD=""; CFG_WIFI_COUNTRY=""
 seen=" "
 lineno=0
@@ -54,8 +54,8 @@ while IFS= read -r line || [ -n "$line" ]; do
   val=$(trim "${line#*=}")
   case "$val" in \"*\") val=${val#\"}; val=${val%\"} ;; esac
   case "$key" in
-    MODEL|PORT|CONTEXT|GPU_LAYERS|ALLOW_LAN|API_KEY|WIFI_SSID|WIFI_PASSWORD|WIFI_COUNTRY) ;;
-    *) err "tensoros.conf line $lineno: unknown setting '$key'. Known: MODEL PORT CONTEXT GPU_LAYERS ALLOW_LAN API_KEY WIFI_SSID WIFI_PASSWORD WIFI_COUNTRY" ;;
+    MODEL|PORT|CONTEXT|GPU_LAYERS|GPU_INTEGRATED|ALLOW_LAN|API_KEY|WIFI_SSID|WIFI_PASSWORD|WIFI_COUNTRY) ;;
+    *) err "tensoros.conf line $lineno: unknown setting '$key'. Known: MODEL PORT CONTEXT GPU_LAYERS GPU_INTEGRATED ALLOW_LAN API_KEY WIFI_SSID WIFI_PASSWORD WIFI_COUNTRY" ;;
   esac
   case "$seen" in *" $key "*) err "tensoros.conf line $lineno: $key is set more than once" ;; esac
   seen="$seen$key "
@@ -127,6 +127,13 @@ case "$CFG_GPU_LAYERS" in
      GPU_LAYERS=$CFG_GPU_LAYERS ;;
 esac
 
+# Integrated AMD/Intel GPUs share the system RAM and aren't clearly faster than
+# the CPU, so auto only uses them when asked (tensor-compute).
+case "$CFG_GPU_INTEGRATED" in
+  true|false) ;;
+  *) err "GPU_INTEGRATED must be true or false. Got: $CFG_GPU_INTEGRATED" ;;
+esac
+
 case "$CFG_ALLOW_LAN" in
   true)  HOST=0.0.0.0 ;;
   false) HOST=127.0.0.1 ;;
@@ -165,6 +172,7 @@ HOST='$HOST'
 PORT='$CFG_PORT'
 CONTEXT='$CFG_CONTEXT'
 GPU_LAYERS='$GPU_LAYERS'
+GPU_INTEGRATED='$CFG_GPU_INTEGRATED'
 ALLOW_LAN='$CFG_ALLOW_LAN'
 KEY_SOURCE='$KEY_SOURCE'
 EOF

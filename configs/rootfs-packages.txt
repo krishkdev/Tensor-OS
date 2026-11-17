@@ -40,3 +40,9 @@ hostapd
 # Developer tools: SSH server (key login only) and JSON for the tensor command.
 dropbear-bin
 jq
+# AMD/Intel GPUs for AI (Phase 3 step 6): the Vulkan loader and Mesa's Vulkan
+# drivers (RADV for AMD, ANV for Intel; lavapipe, a software Vulkan, is only
+# used by the QEMU self-test). 02_build_rootfs.sh removes Mesa's other drivers.
+libvulkan1
+mesa-vulkan-drivers
+vulkan-tools      # vulkaninfo: /init uses it to tell graphics cards from integrated GPUs

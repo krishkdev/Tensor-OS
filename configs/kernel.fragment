@@ -96,9 +96,17 @@ CONFIG_USB_IPHETH=m
 # --- Stripped: sound ---
 # CONFIG_SOUND is not set
 
-# --- Display: no DRM/GPU display drivers. UEFI laptops have no VGA text mode,
-# so the console uses the firmware's EFI framebuffer (efifb + fbcon). ---
-# CONFIG_DRM is not set
+# --- Display: UEFI laptops have no VGA text mode, so the console starts on the
+# firmware's EFI framebuffer (efifb + fbcon). ---
+# Phase 3 step 6: AMD and Intel GPUs for AI (llama.cpp's Vulkan backend, Mesa)
+# need their kernel drivers. Modules, loaded by the hardware probe only when such
+# a GPU is present (not with "CPU only" in the boot menu). When one loads, it
+# takes the console over from efifb (fbdev emulation), so the screen keeps working.
+CONFIG_DRM=m
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_DRM_AMDGPU=m
+CONFIG_DRM_AMD_DC=y
+CONFIG_DRM_I915=m
 CONFIG_FB=y
 CONFIG_FB_EFI=y
 CONFIG_FRAMEBUFFER_CONSOLE=y

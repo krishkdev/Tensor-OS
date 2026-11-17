@@ -15,11 +15,18 @@ PORT=8080
 CONTEXT=8192
 
 # Where to run the model:
-#   auto = on the NVIDIA GPU if one works (as much of the model as fits in its
+#   auto = on the best GPU that works (as much of the model as fits in its
 #          memory), otherwise on the CPU. TensorOS shows which one it uses.
+#          Order: NVIDIA RTX 20-series or newer, then an AMD or Intel graphics
+#          card, then (only with GPU_INTEGRATED=true) the GPU built into the processor.
 #   all  = GPU only: refuse to start if no usable GPU is found.
 #   a number = that many model layers on the GPU; 0 = CPU only.
 GPU_LAYERS=auto
+
+# true = also use a GPU built into the processor (AMD Radeon / Intel graphics
+# without their own memory). It shares the system RAM; it may or may not be
+# faster than the CPU, so try it and compare. false = don't use it.
+GPU_INTEGRATED=false
 
 # true  = reachable from other devices on your network (API key required)
 # false = only reachable from this machine

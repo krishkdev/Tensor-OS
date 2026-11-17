@@ -48,6 +48,7 @@ cmd_status() {
   [ -n "$m" ] && echo "Model     : $(env_get MODEL_NAME) ($(du -h "$m" 2>/dev/null | cut -f1))"
   echo "Compute   : $(cat "$RUN/compute.actual" 2>/dev/null || cat "$RUN/compute" 2>/dev/null || echo '-')"
   echo "GPU       : $(cat "$RUN/gpu_status" 2>/dev/null)"
+  [ -s "$RUN/vk_status" ] && echo "AMD/Intel : $(cat "$RUN/vk_status")"
   if [ -d /proc/driver/nvidia/gpus ] && command -v nvidia-smi >/dev/null; then
     echo "VRAM      : $(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | head -1 | sed 's/, / used of /')"
   fi

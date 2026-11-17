@@ -117,6 +117,7 @@ mmdebstrap \
   --include="$(IFS=,; echo "${PKGS[*]}")" \
   --customize-hook="sync-in $STAGE /" \
   --customize-hook="find \"\$1\" -xdev -uid $(id -u) -exec chown -h 0:0 {} +" \
+  --customize-hook="sh \"$REPO_DIR/scripts/rootfs-hooks/prune-mesa.sh\" \"\$1\"" \
   --customize-hook='chroot "$1" ldconfig' \
   --customize-hook="chroot \"\$1\" depmod -a $KREL" \
   --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi /usr/lib/tensoros/ggml/*.so; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \
@@ -143,7 +144,7 @@ NEEDED_CMDS="sh bash mount umount mountpoint awk sed grep cut tr head od cat cp 
   wget curl sha256sum runsvdir runsv sv svlogd setsid poweroff reboot
   modprobe lspci lsusb xargs sort
   wpa_supplicant wpa_cli iw hostapd
-  dropbear dbclient dropbearkey dropbearconvert jq nano tensor"
+  dropbear dbclient dropbearkey dropbearconvert jq nano tensor vulkaninfo"
 missing_cmds=""
 for c in $NEEDED_CMDS; do
   grep -Eq " \./usr/(s?bin)/$c( |$)" "$listing" || missing_cmds="$missing_cmds $c"
@@ -156,7 +157,13 @@ for s in $STAGES; do
     nvidia-stage) grep -q 'libcuda.so.1' "$listing" || die "Image is missing libcuda" ;;
     llama-stage)  grep -q ' ./usr/bin/llama-server$' "$listing" || die "Image is missing llama-server"
                   grep -q ' ./usr/lib/tensoros/ggml/libggml-cpu-x64\.so$' "$listing" || die "Image is missing the ggml CPU backends"
-                  grep -q ' ./usr/lib/tensoros/ggml/libggml-cuda\.so$' "$listing" || die "Image is missing the ggml CUDA backend" ;;
+                  grep -q ' ./usr/lib/tensoros/ggml/libggml-cuda\.so$' "$listing" || die "Image is missing the ggml CUDA backend"
+                  grep -q ' ./usr/lib/tensoros/ggml/libggml-vulkan\.so$' "$listing" || die "Image is missing the ggml Vulkan backend"
+                  grep -Eq ' ./usr/share/vulkan/icd.d/radeon_icd[^ ]*\.json$' "$listing" && grep -Eq ' ./usr/share/vulkan/icd.d/intel_icd[^ ]*\.json$' "$listing" \
+                    || die "Image is missing Mesa's AMD/Intel Vulkan drivers"
+                  grep -q ' ./usr/share/tensoros/vulkan-test/lvp_icd.json$' "$listing" || die "Image is missing the self-test software Vulkan"
+                  grep -q ' ./usr/share/vulkan/icd.d/lvp' "$listing" && die "Software Vulkan (lavapipe) is visible to the Vulkan loader"
+                  true ;;
   esac
 done
 # A few base packages ship systemd unit files and libsystemd0; harmless, since

@@ -11,7 +11,8 @@
 #   tensoros.smoke=1    base self-test (network, OS image), then power off
 #   tensoros.smoke=api  full self-test: also data partition, config, API auth
 #   tensoros.nonet=1    skip DHCP
-#   tensoros.nogpu=1    don't load the NVIDIA driver
+#   tensoros.nogpu=1    don't load any GPU driver (NVIDIA, AMD, Intel): CPU only
+#   tensoros.vulkantest=1  self-test: software Vulkan stands in for an AMD/Intel GPU
 
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export HOME=/root TERM=linux
@@ -43,6 +44,12 @@ echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null
 # nothing else. NVIDIA is excluded here (modprobe.d blacklist) and loaded
 # explicitly below. Module loading is locked afterwards (see "Lock").
 PROBED=""
+# "CPU only" in the boot menu also skips the AMD/Intel GPU drivers: it's the
+# safe choice if a graphics driver misbehaves on some machine.
+if has_opt tensoros.nogpu=1; then
+  mkdir -p /run/modprobe.d
+  printf 'blacklist amdgpu\nblacklist i915\n' > /run/modprobe.d/tensoros-nogpu.conf
+fi
 probe_hardware() {
   # Loading a driver can create new child devices (a NIC's PHY, a virtio
   # device): repeat until nothing new appears (at most 3 rounds).
@@ -124,6 +131,41 @@ elif has_nvidia_gpu; then
   load_nvidia
 fi
 echo "$GPU_STATUS" > /run/tensoros/gpu_status
+
+# --- AMD / Intel GPUs (Vulkan) --------------------------------------------------
+# amdgpu / i915 were loaded by the hardware probe if such a GPU is present.
+# Mesa's Vulkan drivers (RADV, ANV) then offer them to llama.cpp. vulkaninfo
+# says what each one is: a graphics card with its own memory, or a GPU built
+# into the processor (shares system RAM). tensor-compute picks from this list.
+# One line per device: index|type|vendor|name.
+VK_STATUS=""
+: > /run/tensoros/vulkan_devices
+if has_opt tensoros.vulkantest=1; then
+  # Self-test (VMs): Mesa's software Vulkan (lavapipe) stands in for a GPU, so
+  # the whole Vulkan path runs. Normally its driver file is out of the loader's sight.
+  echo /usr/share/tensoros/vulkan-test/lvp_icd.json > /run/tensoros/vk_driver_files
+  touch /run/tensoros/vulkantest
+fi
+vk_gpu_driver_bound() {
+  for c in /sys/class/drm/card*/device/driver; do
+    case "$(basename "$(readlink "$c" 2>/dev/null)")" in amdgpu|i915) return 0 ;; esac
+  done
+  return 1
+}
+if ! has_opt tensoros.nogpu=1 && { vk_gpu_driver_bound || [ -f /run/tensoros/vulkantest ]; }; then
+  [ -f /run/tensoros/vk_driver_files ] && export VK_DRIVER_FILES="$(cat /run/tensoros/vk_driver_files)"
+  vulkaninfo --summary 2>/dev/null | tr -d '\r' | awk '
+    /^GPU[0-9]+:/  { idx = $1; sub(/^GPU/, "", idx); sub(/:$/, "", idx) }
+    /vendorID/     { v = $3 }
+    /deviceType/   { t = tolower($3); sub(/^physical_device_type_/, "", t) }
+    /deviceName/   { n = $0; sub(/^[^=]*= */, "", n); gsub(/\|/, "/", n); print idx "|" t "|" v "|" n }
+  ' > /run/tensoros/vulkan_devices
+  unset VK_DRIVER_FILES
+  VK_STATUS=$(awk -F'|' '{ t = ($2 == "discrete_gpu") ? "graphics card" : ($2 == "integrated_gpu") ? "integrated" : $2
+                           s = s (s == "" ? "" : ", ") $4 " (" t ")" } END { print s }' /run/tensoros/vulkan_devices)
+  [ -n "$VK_STATUS" ] || VK_STATUS="AMD/Intel GPU driver loaded, but Vulkan found no device (see: vulkaninfo)"
+fi
+echo "$VK_STATUS" > /run/tensoros/vk_status
 T_GPU=$(now)
 
 # Second probe pass: USB devices behind hubs (e.g. a USB Ethernet adapter) can
@@ -343,7 +385,11 @@ for d in /sys/bus/pci/devices/*; do
     0x0280*) not_used "$(pci_name "${d##*/}") [$id]: Wi-Fi is not supported yet (use Ethernet)" ;;
     0x02*)   not_used "$(pci_name "${d##*/}") [$id]: network chip without a driver in TensorOS" ;;
     0x03*)   [ "$vendor" = 0x10de ] && continue   # NVIDIA: explained on the GPU line
-             not_used "$(pci_name "${d##*/}") [$id]: GPU not used for AI (AMD/Intel GPU support is planned)" ;;
+             if has_opt tensoros.nogpu=1; then
+               not_used "$(pci_name "${d##*/}") [$id]: GPU driver not loaded (CPU only chosen in the boot menu)"
+             else
+               not_used "$(pci_name "${d##*/}") [$id]: GPU without a driver in TensorOS (too new or too old for kernel $(uname -r | cut -d- -f1))"
+             fi ;;
   esac
 done
 CPU_FLAGS=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
@@ -389,6 +435,7 @@ write_hw_report() {
     done; echo
     echo "RAM       : $(awk '/^MemTotal/ {printf "%.1f GB", $2/1048576}' /proc/meminfo)"
     echo "GPU       : $GPU_STATUS"
+    [ -n "$VK_STATUS" ] && echo "Vulkan GPU: $VK_STATUS"
     echo "network   : $NET_STATUS"
     echo
     echo "== Not usable by TensorOS yet"
@@ -441,6 +488,7 @@ echo "  hardware        : ${T_PROBE}s  ($HW_STATUS)"
 printf '%s' "$NOT_USED" | while IFS= read -r l; do echo "  not used        : $l"; done
 [ -n "$HW_REPORT" ] && echo "  hardware report : $HW_REPORT on the USB data partition"
 echo "  GPU             : ${T_GPU}s  ($GPU_STATUS)"
+[ -n "$VK_STATUS" ] && echo "  AMD/Intel GPU   : $VK_STATUS"
 echo "  network         : ${T_NET}s  ($NET_STATUS)"
 echo "  data partition  : ${T_DATA}s  ($DATA_STATUS)"
 echo "  OS image        : $OS_STATUS"
@@ -574,7 +622,18 @@ if has_opt tensoros.smoke=1 || has_opt tensoros.smoke=api; then
       echo "SMOKE: compute: $(compute_actual)"
       grep -q 'CPU variant [a-z0-9_]*$' /run/tensoros/compute.actual && ! grep -q 'CPU variant ?$' /run/tensoros/compute.actual \
         || smoke "llama-server did not load a CPU backend variant (runtime CPU detection)"
-      if [ ! -d /proc/driver/nvidia/gpus ] && [ "$GPU_LAYERS" = auto ] && ! grep -q '^CPU, because no GPU' /run/tensoros/compute; then
+      if [ -f /run/tensoros/vulkantest ]; then
+        # Vulkan self-test: software Vulkan stood in for an AMD/Intel GPU. The
+        # model must have run through the Vulkan backend with layers on it.
+        vpid=$(pidof llama-server | awk '{print $1}')
+        grep -q '^GPU: llvmpipe' /run/tensoros/compute || smoke "Vulkan self-test: compute is '$(cat /run/tensoros/compute)', expected the Vulkan device"
+        grep -q 'libggml-vulkan\.so' "/proc/$vpid/maps" 2>/dev/null || smoke "Vulkan self-test: llama-server did not load the Vulkan backend"
+        if ! grep -q 'layers on GPU [1-9]' /run/tensoros/compute.actual; then
+          smoke "Vulkan self-test: no layers on the Vulkan device ($(cat /run/tensoros/compute.actual))"
+          grep -aiE 'offload|vulkan|fit|layers|device' /run/tensoros/log/inferenced/current | head -40 | sed 's/^/SMOKE:   log| /'
+        fi
+        echo "SMOKE: Vulkan devices: $(cat /run/tensoros/vk_status)"
+      elif [ ! -d /proc/driver/nvidia/gpus ] && [ "$GPU_LAYERS" = auto ] && ! grep -q '^CPU, because no GPU' /run/tensoros/compute; then
         smoke "GPU_LAYERS=auto without a GPU did not report the CPU fallback"
       fi
 

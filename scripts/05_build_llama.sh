@@ -7,6 +7,7 @@
 #        usr/lib/x86_64-linux-gnu/libllama.so*, libggml.so*, libggml-base.so*
 #        usr/lib/tensoros/ggml/libggml-cpu-<variant>.so   (one per CPU generation)
 #        usr/lib/tensoros/ggml/libggml-cuda.so            (RTX 20/30/40/50)
+#        usr/lib/tensoros/ggml/libggml-vulkan.so          (AMD/Intel GPUs, through Mesa)
 #        usr/lib/x86_64-linux-gnu/libcudart.so.*, libcublas*.so.*
 #
 # Works on the PC you have (Phase 3):
@@ -58,6 +59,26 @@ else
   log "llama.cpp already at $LLAMA_REF"
 fi
 
+# --- 1b. Vulkan build tools (AMD/Intel GPUs) --------------------------------------------
+# The Vulkan backend needs Vulkan headers, SPIR-V headers and the glslc shader
+# compiler at build time. They're unpacked from Ubuntu packages into
+# $VK (no sudo). At runtime it only needs libvulkan.so.1 + Mesa, from the rootfs.
+VK="$BUILD_DIR/vulkan-sdk"
+VK_PKGS="glslc libshaderc1 libvulkan-dev spirv-headers"
+if [[ ! -x "$VK/usr/bin/glslc" || ! -f "$VK/.pkgs" || "$(cat "$VK/.pkgs")" != "$VK_PKGS" ]]; then
+  log "Fetching Vulkan build tools ($VK_PKGS)"
+  rm -rf "$VK"; mkdir -p "$VK/debs"
+  (cd "$VK/debs" && apt-get download -q $VK_PKGS >/dev/null) || die "apt-get download $VK_PKGS failed"
+  for d in "$VK"/debs/*.deb; do dpkg-deb -x "$d" "$VK"; done
+  rm -rf "$VK/debs"; echo "$VK_PKGS" > "$VK/.pkgs"
+fi
+HOST_LIBVULKAN=/usr/lib/x86_64-linux-gnu/libvulkan.so.1
+[[ -f "$HOST_LIBVULKAN" ]] || die "libvulkan1 not installed on the build host (sudo apt install libvulkan1)"
+SPIRV_CMAKE_DIR="$(dirname "$(find "$VK/usr" -name 'SPIRV-HeadersConfig.cmake' | head -1)")"
+[[ -f "$SPIRV_CMAKE_DIR/SPIRV-HeadersConfig.cmake" ]] || die "SPIRV-Headers cmake config not found in $VK"
+export LD_LIBRARY_PATH="$VK/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"   # glslc needs libshaderc
+"$VK/usr/bin/glslc" --version >/dev/null 2>&1 || die "glslc from $VK doesn't run"
+
 # --- 2. Configure + build ------------------------------------------------------------
 # If a previous build was killed mid-way (e.g. WSL shut down), it can leave
 # truncated object files that ninja treats as up to date; the link then fails
@@ -71,12 +92,15 @@ fi
 mkdir -p "$BLD"
 touch "$BLD/.tensoros-build-incomplete"
 
-log "Configuring (CUDA archs: $CUDA_ARCHS; all CPU variants, loadable backends)"
+log "Configuring (CUDA archs: $CUDA_ARCHS; Vulkan; all CPU variants, loadable backends)"
 cmake -S "$SRC" -B "$BLD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" \
   -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHS" \
   -DGGML_CUDA=ON \
+  -DGGML_VULKAN=ON \
+  -DVulkan_INCLUDE_DIR="$VK/usr/include" -DVulkan_LIBRARY="$HOST_LIBVULKAN" \
+  -DVulkan_GLSLC_EXECUTABLE="$VK/usr/bin/glslc" -DSPIRV-Headers_DIR="$SPIRV_CMAKE_DIR" \
   -DGGML_NATIVE=OFF \
   -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON \
   -DGGML_BACKEND_DIR="$BACKEND_DIR" \
@@ -88,8 +112,9 @@ cmake -S "$SRC" -B "$BLD" -G Ninja \
 
 # Backends aren't link dependencies of llama-server any more (they're loaded at
 # runtime), so name them explicitly.
-mapfile -t BACKENDS < <(ninja -C "$BLD" -t targets all 2>/dev/null | sed -n 's/^\(ggml-cpu-[a-z0-9_]*\|ggml-cuda\): phony$/\1/p' | sort -u)
+mapfile -t BACKENDS < <(ninja -C "$BLD" -t targets all 2>/dev/null | sed -n 's/^\(ggml-cpu-[a-z0-9_]*\|ggml-cuda\|ggml-vulkan\): phony$/\1/p' | sort -u)
 [[ " ${BACKENDS[*]} " == *" ggml-cuda "* ]] || die "ggml-cuda target not found"
+[[ " ${BACKENDS[*]} " == *" ggml-vulkan "* ]] || die "ggml-vulkan target not found"
 (( ${#BACKENDS[@]} >= 5 )) || die "expected several ggml-cpu-* variant targets, found: ${BACKENDS[*]}"
 log "Building ${TARGETS[*]} + ${#BACKENDS[@]} backends with $JOBS jobs (CUDA kernels for 4 GPU generations take a long time)"
 cmake --build "$BLD" --target "${TARGETS[@]}" "${BACKENDS[@]}" -j "$JOBS" > "$BUILD_DIR/llama-build.log" 2>&1 \
@@ -119,6 +144,7 @@ is_base_lib() {
   case "$1" in
     libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|libresolv.so*|ld-linux*|libgcc_s.so*|libstdc++.so*|libgomp.so*|libssl.so*|libcrypto.so*) return 0 ;;
     libllama.so*|libggml*.so*|libmtmd.so*) return 0 ;;   # staged above
+    libvulkan.so*) return 0 ;;   # Vulkan loader: Ubuntu's libvulkan1 in the rootfs, next to Mesa
   esac
   return 1
 }

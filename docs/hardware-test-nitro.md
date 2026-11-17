@@ -62,7 +62,9 @@ BitLocker recovery key at hand, as for any USB boot.
 2. In the GRUB menu, wait 3 s (or press `g`).
 3. **Take a photo of the banner.** The lines that matter:
    * `hardware`: drivers loaded. Expect `r8169`, `mt7921e`, and the NVIDIA modules.
-   * `not used`: should list only the AMD Radeon 760M (that GPU isn't used for AI yet).
+   * `AMD/Intel GPU`: `AMD Radeon 760M ... (integrated)`. It's found but not used:
+     the RTX 5050 wins. The screen should keep working after the AMD driver takes
+     over the display (photograph it if it goes black or garbled).
    * `GPU`: should name the RTX 5050 and 8 GB.
    * `network`: `eth0 <ip> (wired, r8169)`.
    * `data partition`: `(exfat)`.
@@ -71,6 +73,16 @@ BitLocker recovery key at hand, as for any USB boot.
      This is the first real test of the signed NVIDIA driver with Secure Boot on.
 4. Wait for **"TensorOS API ready"**. Photograph that block. The `Compute :` line
    should say how many layers are on the GPU: all of them (e.g. `29/29`) for Qwen3 1.7B.
+5. **Qwen3 8B** (the new default model; an `-UpdateOS` stick still has only 1.7B).
+   In the shell, over the real network:
+   ```
+   tensor pull Qwen/Qwen3-8B-GGUF Qwen3-8B-Q4_K_M.gguf
+   tensor use models/Qwen3-8B-Q4_K_M.gguf
+   ```
+   This also tests `tensor pull` on real hardware (5 GB, checksum-verified). When the
+   API is back, photograph `tensor status` and `cat /run/tensoros/compute.actual`:
+   the 8B should fit entirely in the 8 GB (all layers on the GPU, e.g. `37/37`;
+   if it says fewer, the context didn't fit next to the weights: note the numbers). Keep it for the steps below.
 
 ## 4. Check it works
 
@@ -96,6 +108,13 @@ The first two are the TensorOS numbers for the memory comparison.
 Optional:
 * **Self-test:** reboot and press `t` in GRUB. It runs the full self-test on screen
   and ends with `TENSOROS_SMOKE_PASS` or `TENSOROS_SMOKE_FAIL`.
+* **Integrated GPU vs CPU** (data for the `GPU_INTEGRATED` default): in the shell,
+  run each and photograph the tables (the API keeps running; this takes ~2 min):
+  ```
+  GGML_VK_VISIBLE_DEVICES=0 llama-bench -m /data/models/Qwen3-1.7B-Q8_0.gguf -dev Vulkan0 -ngl 99
+  llama-bench -m /data/models/Qwen3-1.7B-Q8_0.gguf -dev none -ngl 0
+  ```
+  (`tensor status` lists the Vulkan devices; with only the 760M it's `Vulkan0`.)
 * **Wi-Fi:** unplug the cable and reboot (with `WIFI_SSID` set). The banner should
   show `wlan0 ... (Wi-Fi "YourNetworkName", mt7921e)`.
 

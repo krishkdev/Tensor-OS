@@ -8,7 +8,7 @@
 #   -> $BUILD_DIR/usb/bios/   boot.img + core.img: legacy BIOS boot code, written to the
 #        drive's first sector and the gap before partition 1 (not files on a partition)
 #   -> $BUILD_DIR/usb/data/   initial contents of the "TENSOR_DATA" partition
-#        tensoros.conf, models/ (with the test model if WITH_MODEL=1)
+#        tensoros.conf, models/ (the default model + extras if WITH_MODEL=1)
 #   -> $BUILD_DIR/usb/tensoros-usb-test.img
 #        a small MBR disk image with the same layout for QEMU testing. Its data
 #        partition is ext4 (buildable without root); real drives use exFAT.
@@ -17,8 +17,10 @@
 #
 # Environment overrides:
 #   VERSION      default v0.3
-#   WITH_MODEL   1 = put $BUILD_DIR/models/$MODEL_FILE on the data partition (default 1)
-#   MODEL_FILE   default Qwen3-1.7B-Q8_0.gguf
+#   WITH_MODEL   1 = put the models below (from $BUILD_DIR/models) on the data partition (default 1)
+#   MODEL_FILE   the model tensoros.conf selects (default Qwen3-8B-Q4_K_M.gguf)
+#   EXTRA_MODELS more models on real drives (default Qwen3-1.7B-Q8_0.gguf, for quick tests)
+#   TEST_MODEL   the only model on the QEMU test image (default Qwen3-1.7B-Q8_0.gguf: a VM runs it on its CPU)
 #   TEST_GPU_LAYERS  GPU_LAYERS for the QEMU test image (default auto: QEMU has no GPU,
 #                    so this exercises the CPU fallback; "all" must refuse to start)
 
@@ -26,7 +28,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 VERSION="${VERSION:-v0.3}"
 WITH_MODEL="${WITH_MODEL:-1}"
-MODEL_FILE="${MODEL_FILE:-Qwen3-1.7B-Q8_0.gguf}"
+MODEL_FILE="${MODEL_FILE:-Qwen3-8B-Q4_K_M.gguf}"
+EXTRA_MODELS="${EXTRA_MODELS-Qwen3-1.7B-Q8_0.gguf}"
+TEST_MODEL="${TEST_MODEL:-Qwen3-1.7B-Q8_0.gguf}"
 TEST_GPU_LAYERS="${TEST_GPU_LAYERS:-auto}"
 KERNEL="$BUILD_DIR/bzImage"
 INITRD="$BUILD_DIR/initramfs.cpio.gz"
@@ -131,17 +135,22 @@ echo "$BOOT_PART_MB" > "$OUT/boot-partition-mb"
 
 # --- Data partition contents ---------------------------------------------------------------
 sed 's/\r$//' "$REPO_DIR/rootfs_overlay/usr/share/tensoros/tensoros.conf.default" > "$DATADIR/tensoros.conf"
-if [[ "$WITH_MODEL" == 1 ]]; then
-  model="$BUILD_DIR/models/$MODEL_FILE"
+add_model() {  # add_model <file>: hard link (no extra space) or copy into models/
+  local model="$BUILD_DIR/models/$1"
   [[ -f "$model" ]] || die "Model $model not found; run scripts/fetch_model.sh (or WITH_MODEL=0)"
-  ln "$model" "$DATADIR/models/$MODEL_FILE" 2>/dev/null || cp "$model" "$DATADIR/models/$MODEL_FILE"
+  ln -f "$model" "$DATADIR/models/$1" 2>/dev/null || cp "$model" "$DATADIR/models/$1"
+}
+if [[ "$WITH_MODEL" == 1 ]]; then
+  add_model "$MODEL_FILE"
+  for m in $EXTRA_MODELS; do [[ "$m" == "$MODEL_FILE" ]] || add_model "$m"; done
   sed -i "s|^MODEL=.*|MODEL=models/$MODEL_FILE|" "$DATADIR/tensoros.conf"
 fi
 rmdir "$DATADIR/.tensoros"   # created by TensorOS on first boot
 
 # --- QEMU test image (MBR: FAT32 boot + ext4 data), no root needed ------------------------
 log "Building QEMU test image"
-data_mb=$(( $(du -sm "$DATADIR" | cut -f1) + 512 ))
+test_model_mb=$(du -smL "$BUILD_DIR/models/$TEST_MODEL" 2>/dev/null | cut -f1)
+data_mb=$(( ${test_model_mb:-0} + 512 ))
 SECT=2048                                  # 1 MiB alignment
 boot_sectors=$(( BOOT_PART_MB * 2048 ))
 data_sectors=$(( data_mb * 2048 ))
@@ -158,9 +167,14 @@ MTOOLS_SKIP_CHECK=1 mcopy -s -i "$mkfs_img" "$BOOTDIR"/* ::/
 test_data="$OUT/.data-test"
 rm -rf "$test_data"; cp -al "$DATADIR" "$test_data"
 rm "$test_data/tensoros.conf"
+# The VM runs the model on its CPU: only the small test model goes on the test image.
+rm -f "$test_data"/models/*
+[[ "$WITH_MODEL" == 1 ]] && { ln "$BUILD_DIR/models/$TEST_MODEL" "$test_data/models/$TEST_MODEL" 2>/dev/null \
+  || cp "$BUILD_DIR/models/$TEST_MODEL" "$test_data/models/$TEST_MODEL"; }
 # Wi-Fi settings for the simulated access point of the Wi-Fi self-test (GRUB
 # hotkey w). The normal self-test has them too, and must still pick the cable.
 sed -e "s|^GPU_LAYERS=.*|GPU_LAYERS=$TEST_GPU_LAYERS|" \
+    -e "s|^MODEL=.*|MODEL=models/$TEST_MODEL|" \
     -e "s|^WIFI_SSID=.*|WIFI_SSID=TensorOS-Test|" \
     -e "s|^WIFI_PASSWORD=.*|WIFI_PASSWORD=tensoros-test-pass|" \
     "$DATADIR/tensoros.conf" > "$test_data/tensoros.conf"

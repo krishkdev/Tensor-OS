@@ -140,25 +140,53 @@ run_modeld 'MODEL=models/good.gguf\nWIFI_SSID=$(touch /tmp/tensoros-pwned)\nWIFI
 
 # --- tensor-compute: GPU or CPU ---
 COMPUTE_SH="$REPO/rootfs_overlay/usr/lib/tensoros/tensor-compute"
-# run_compute <GPU_LAYERS> <gpu: yes|no> [force_cpu]  -> sets RC, OUT, NGL, COMPUTE
+# run_compute <GPU_LAYERS> <nvidia: yes|no> [force_cpu] [integrated] [vktest] [vk:<type>:<name>]...
+#   -> sets RC, OUT, NGL, DEVICE, VK_VISIBLE, COMPUTE
 run_compute() {
+  local layers=$1 nv=$2 a idx=0; shift 2
   rm -rf "$T/run" "$T/gpus"; mkdir -p "$T/run" "$T/gpus"
-  printf "GPU_LAYERS='%s'\n" "$1" > "$T/run/runtime.env"
-  if [[ "$2" == yes ]]; then touch "$T/gpus/0000:01:00.0"; echo "NVIDIA GeForce RTX 5050, 8151 MiB" > "$T/run/gpu_status"
+  printf "GPU_LAYERS='%s'\nGPU_INTEGRATED='false'\n" "$layers" > "$T/run/runtime.env"
+  if [[ "$nv" == yes ]]; then touch "$T/gpus/0000:01:00.0"; echo "NVIDIA GeForce RTX 5050, 8151 MiB" > "$T/run/gpu_status"
   else echo "no NVIDIA GPU found" > "$T/run/gpu_status"; fi
-  [[ "${3:-}" == force_cpu ]] && touch "$T/run/force_cpu"
+  for a in "$@"; do
+    case "$a" in
+      force_cpu)  touch "$T/run/force_cpu" ;;
+      integrated) sed -i "s/^GPU_INTEGRATED=.*/GPU_INTEGRATED='true'/" "$T/run/runtime.env" ;;
+      vktest)     touch "$T/run/vulkantest" ;;
+      vk:*)       a=${a#vk:}; echo "$idx|${a%%:*}|0x1002|${a#*:}" >> "$T/run/vulkan_devices"; idx=$((idx + 1)) ;;
+    esac
+  done
   OUT=$(env -i PATH="$TOOL_PATH" TENSOROS_RUN_DIR="$T/run" TENSOROS_NVIDIA_GPUS="$T/gpus" "${SHELL_CMD[@]}" "$COMPUTE_SH" 2>&1); RC=$?
-  NGL=""; COMPUTE=""
+  NGL=""; DEVICE=""; VK_VISIBLE=""; COMPUTE=""
   [[ -f "$T/run/compute.env" ]] && eval "$(cat "$T/run/compute.env")"
 }
-run_compute auto no;  [[ $RC == 0 && $NGL == 0 && $COMPUTE == "CPU, because no GPU is usable: no NVIDIA GPU found" ]] && ok "auto without GPU -> CPU, says why" || bad "auto/no GPU ($NGL | $COMPUTE)"
-run_compute auto yes; [[ $RC == 0 && $NGL == auto && $COMPUTE == "GPU: NVIDIA GeForce RTX 5050"* ]] && ok "auto with GPU -> GPU (llama.cpp fits layers)" || bad "auto/GPU ($NGL | $COMPUTE)"
+run_compute auto no;  [[ $RC == 0 && $NGL == 0 && $DEVICE == none && $COMPUTE == "CPU, because no GPU is usable: no supported GPU found" ]] && ok "auto without GPU -> CPU (--device none), says why" || bad "auto/no GPU ($NGL | $DEVICE | $COMPUTE)"
+run_compute auto yes; [[ $RC == 0 && $NGL == auto && -z $DEVICE && -z $VK_VISIBLE && $COMPUTE == "GPU: NVIDIA GeForce RTX 5050"* ]] && ok "auto with GPU -> GPU (llama.cpp fits layers)" || bad "auto/GPU ($NGL | $COMPUTE)"
 run_compute all no;   [[ $RC == 1 && $OUT == *"GPU_LAYERS=auto"* && ! -f "$T/run/compute.env" ]] && ok "all without GPU -> refuses, suggests auto" || bad "all/no GPU"
 run_compute all yes;  [[ $RC == 0 && $NGL == all ]] && ok "all with GPU -> all layers" || bad "all/GPU ($NGL)"
 run_compute 20 no;    [[ $RC == 1 ]] && ok "N>0 without GPU -> refuses" || bad "20/no GPU"
 run_compute 20 yes;   [[ $RC == 0 && $NGL == 20 ]] && ok "N with GPU -> N layers" || bad "20/GPU ($NGL)"
-run_compute 0 yes;    [[ $RC == 0 && $NGL == 0 && $COMPUTE == CPU* ]] && ok "0 -> CPU even with a GPU" || bad "0/GPU ($NGL)"
-run_compute all yes force_cpu; [[ $RC == 0 && $NGL == 0 && $COMPUTE == "CPU (chosen in the boot menu)" ]] && ok "boot menu CPU only wins over all" || bad "force_cpu ($NGL)"
+run_compute 0 yes;    [[ $RC == 0 && $NGL == 0 && $DEVICE == none && $COMPUTE == CPU* ]] && ok "0 -> CPU even with a GPU" || bad "0/GPU ($NGL)"
+run_compute all yes force_cpu; [[ $RC == 0 && $NGL == 0 && $DEVICE == none && $COMPUTE == "CPU (chosen in the boot menu)" ]] && ok "boot menu CPU only wins over all" || bad "force_cpu ($NGL)"
+# AMD/Intel through Vulkan
+run_compute auto no "vk:discrete_gpu:AMD Radeon RX 7600 (RADV NAVI33)"
+[[ $RC == 0 && $NGL == auto && $VK_VISIBLE == 0 && $COMPUTE == "GPU: AMD Radeon RX 7600 (RADV NAVI33) (Vulkan)" ]] && ok "AMD graphics card -> Vulkan" || bad "discrete vk ($VK_VISIBLE | $COMPUTE)"
+run_compute auto no "vk:integrated_gpu:AMD Radeon 760M (RADV PHOENIX)" "vk:discrete_gpu:Intel Arc A770 (DG2)"
+[[ $VK_VISIBLE == 1 && $COMPUTE == *"Arc A770"* ]] && ok "graphics card preferred over integrated GPU" || bad "discrete over integrated ($VK_VISIBLE | $COMPUTE)"
+run_compute auto no "vk:integrated_gpu:AMD Radeon 760M (RADV PHOENIX)"
+[[ $NGL == 0 && $DEVICE == none && $COMPUTE == *"integrated GPU AMD Radeon 760M (RADV PHOENIX) not used (GPU_INTEGRATED=true"* ]] && ok "integrated GPU not used by default, says how to enable" || bad "integrated default ($COMPUTE)"
+run_compute auto no integrated "vk:integrated_gpu:AMD Radeon 760M (RADV PHOENIX)"
+[[ $NGL == auto && $VK_VISIBLE == 0 && $COMPUTE == *"integrated, Vulkan"* ]] && ok "GPU_INTEGRATED=true -> integrated GPU" || bad "integrated on ($VK_VISIBLE | $COMPUTE)"
+run_compute all no "vk:integrated_gpu:Intel Graphics (ADL GT2)"
+[[ $RC == 1 && $OUT == *"GPU_INTEGRATED=true"* ]] && ok "all + only an integrated GPU -> refuses, mentions GPU_INTEGRATED" || bad "all/integrated ($OUT)"
+run_compute auto yes integrated "vk:integrated_gpu:AMD Radeon 760M (RADV PHOENIX)"
+[[ $NGL == auto && -z $VK_VISIBLE && $COMPUTE == "GPU: NVIDIA"* ]] && ok "NVIDIA + integrated GPU -> NVIDIA only, never split" || bad "nvidia+igpu ($VK_VISIBLE | $COMPUTE)"
+run_compute auto no "vk:cpu:llvmpipe (LLVM 20.1.2, 256 bits)"
+[[ $NGL == 0 && $DEVICE == none ]] && ok "software Vulkan ignored outside the self-test" || bad "lavapipe used ($COMPUTE)"
+run_compute auto no vktest "vk:cpu:llvmpipe (LLVM 20.1.2, 256 bits)"
+[[ $NGL == auto && $VK_VISIBLE == 0 ]] && ok "self-test: software Vulkan stands in for a GPU" || bad "vulkantest ($COMPUTE)"
+run_modeld 'MODEL=models/good.gguf\nGPU_INTEGRATED=true\n'; grep -q "^GPU_INTEGRATED='true'$" "$T/run/runtime.env" && ok "GPU_INTEGRATED=true passed through" || bad "GPU_INTEGRATED in runtime.env"
+expect_err "GPU_INTEGRATED invalid" 'MODEL=models/good.gguf\nGPU_INTEGRATED=yes\n' 'GPU_INTEGRATED must be'
 
 echo
 echo "$pass passed, $fail failed"

@@ -2,20 +2,35 @@
 # Download a GGUF model into $BUILD_DIR/models and verify its checksum.
 # Used for testing and for the "Ready" image (Phase 4).
 #
-# Default: Qwen3 1.7B Q8_0 from Qwen's official repo (Apache 2.0).
+# Models with pinned checksums, both from Qwen's official repos (Apache 2.0):
+#   Qwen3 8B Q4_K_M  (5.0 GB)  the default model on real drives: a realistic
+#                              assistant that fits an 8 GB GPU with an 8K context
+#   Qwen3 1.7B Q8_0  (1.8 GB)  the QEMU self-test model (runs on a VM's CPU) and a
+#                              quick-test model on real drives
+#
+#   scripts/fetch_model.sh            fetch both
+#   MODEL_FILE=<file> scripts/fetch_model.sh   just that one
 #
 # Environment overrides:
-#   MODEL_REPO    Hugging Face repo   (default Qwen/Qwen3-1.7B-GGUF)
-#   MODEL_FILE    file in the repo    (default Qwen3-1.7B-Q8_0.gguf)
-#   MODEL_SHA256  expected checksum   (default: the pinned one for the default
-#                 file; for other files, taken from the Hugging Face API)
+#   MODEL_REPO    Hugging Face repo   (default: Qwen/<model>-GGUF for the pinned files)
+#   MODEL_FILE    file in the repo    (default: both pinned files)
+#   MODEL_SHA256  expected checksum   (default: pinned for the files below; for
+#                 other files, taken from the Hugging Face API)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-MODEL_REPO="${MODEL_REPO:-Qwen/Qwen3-1.7B-GGUF}"
-MODEL_FILE="${MODEL_FILE:-Qwen3-1.7B-Q8_0.gguf}"
-if [[ -z "${MODEL_SHA256:-}" && "$MODEL_REPO/$MODEL_FILE" == "Qwen/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q8_0.gguf" ]]; then
-  MODEL_SHA256=061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a
+declare -A PINNED=(
+  [Qwen/Qwen3-1.7B-GGUF/Qwen3-1.7B-Q8_0.gguf]=061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a
+  [Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf]=d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+)
+if [[ -z "${MODEL_FILE:-}" ]]; then
+  MODEL_FILE=Qwen3-1.7B-Q8_0.gguf bash "${BASH_SOURCE[0]}" || exit 1
+  MODEL_FILE=Qwen3-8B-Q4_K_M.gguf bash "${BASH_SOURCE[0]}" || exit 1
+  exit 0
+fi
+MODEL_REPO="${MODEL_REPO:-Qwen/${MODEL_FILE%-*}-GGUF}"
+if [[ -z "${MODEL_SHA256:-}" ]]; then
+  MODEL_SHA256="${PINNED[$MODEL_REPO/$MODEL_FILE]:-}"
 fi
 if [[ -z "${MODEL_SHA256:-}" ]]; then
   log "Looking up checksum for $MODEL_REPO/$MODEL_FILE"

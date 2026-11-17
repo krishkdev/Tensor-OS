@@ -1,16 +1,27 @@
 #!/bin/sh
-# tensor-compute: decide where the model runs (GPU or CPU), from GPU_LAYERS in
-# tensoros.conf (validated by tensor-modeld) and what the boot found.
+# tensor-compute: decide where the model runs, from GPU_LAYERS / GPU_INTEGRATED
+# in tensoros.conf (validated by tensor-modeld) and what the boot found.
 #
-#   GPU_LAYERS=auto  GPU if one is usable (llama.cpp fits as many layers as the
-#                    GPU memory holds), otherwise the CPU, said loudly
+# Which GPU (GPU_LAYERS=auto, all or N > 0), best first:
+#   1. NVIDIA RTX 20-series or newer (CUDA), if its driver initialized one
+#   2. AMD / Intel graphics cards with their own memory (Vulkan, through Mesa)
+#   3. GPUs built into the processor (Vulkan), only with GPU_INTEGRATED=true:
+#      they share the system RAM and may be no faster than the CPU
+# Only one kind is used, never a mix (llama.cpp would otherwise split the model
+# across e.g. an RTX card and the slow integrated GPU next to it).
+#
+#   GPU_LAYERS=auto  that GPU if there is one (llama.cpp fits as many layers as
+#                    its memory holds), otherwise the CPU, said loudly
 #   GPU_LAYERS=all   GPU required: refuse to start without one
 #   GPU_LAYERS=N     N layers on the GPU (0 = CPU only); N > 0 requires a GPU
 #   boot menu "CPU only" (/run/tensoros/force_cpu) always wins
 #
-# Writes $RUN/compute.env (NGL = value for llama-server --n-gpu-layers,
-# COMPUTE = one-line description for the banner, status and logs) and $RUN/compute
-# (the description alone). Exits 1 with the reason on stdout if it can't run.
+# Writes $RUN/compute.env and $RUN/compute (the description alone):
+#   NGL         llama-server --n-gpu-layers
+#   DEVICE      llama-server --device ("none" = CPU only, "" = all visible devices)
+#   VK_VISIBLE  GGML_VK_VISIBLE_DEVICES: Vulkan devices llama.cpp may use ("" = none)
+#   COMPUTE     one-line description for the banner, status and logs
+# Exits 1 with the reason on stdout if it can't run.
 # Used by /init (banner) and tensor-inferenced (the actual start), so both agree.
 
 RUN=${TENSOROS_RUN_DIR:-/run/tensoros}
@@ -18,35 +29,71 @@ NVIDIA_GPUS=${TENSOROS_NVIDIA_GPUS:-/proc/driver/nvidia/gpus}   # test override
 
 [ -f "$RUN/runtime.env" ] || { echo "configuration not validated"; exit 1; }
 . "$RUN/runtime.env"
+GPU_INTEGRATED=${GPU_INTEGRATED:-false}
 
 # A GPU is usable only if the NVIDIA kernel driver has initialized one. Don't go
 # by /dev/nvidia* files: nvidia-smi creates those itself even when no driver is
 # loaded, which made an unsupported GPU look usable.
-gpu_usable() {
+nvidia_usable() {
   for g in "$NVIDIA_GPUS"/*; do [ -e "$g" ] && return 0; done
   return 1
 }
 GPU_STATUS=$(cat "$RUN/gpu_status" 2>/dev/null || echo "NVIDIA driver not loaded")
 
+# Vulkan devices found at boot by /init (vulkaninfo): "index|type|vendor|name".
+# Types: discrete_gpu, integrated_gpu, cpu (software; only in the QEMU self-test).
+vk_pick() {   # vk_pick <type>: "indices|names" of the devices of that type
+  [ -f "$RUN/vulkan_devices" ] || return 0
+  awk -F'|' -v t="$1" '$2 == t { i = i (i == "" ? "" : ",") $1; n = n (n == "" ? "" : ", ") $4 }
+                       END { if (i != "") print i "|" n }' "$RUN/vulkan_devices"
+}
+VK_DISCRETE=$(vk_pick discrete_gpu)
+VK_INTEGRATED=$(vk_pick integrated_gpu)
+[ -f "$RUN/vulkantest" ] && VK_DISCRETE=${VK_DISCRETE:-$(vk_pick cpu)}   # self-test: software Vulkan counts
+
+# Pick the GPU: KIND (cuda|vulkan|""), VK_VISIBLE, GPU_DESC.
+KIND=""; VK_VISIBLE=""; GPU_DESC=""; NOTE=""
+if nvidia_usable; then
+  KIND=cuda; GPU_DESC="$GPU_STATUS"
+elif [ -n "$VK_DISCRETE" ]; then
+  KIND=vulkan; VK_VISIBLE=${VK_DISCRETE%%|*}; GPU_DESC="${VK_DISCRETE#*|} (Vulkan)"
+elif [ -n "$VK_INTEGRATED" ] && [ "$GPU_INTEGRATED" = true ]; then
+  KIND=vulkan; VK_VISIBLE=${VK_INTEGRATED%%|*}; GPU_DESC="${VK_INTEGRATED#*|} (integrated, Vulkan; GPU_INTEGRATED=true)"
+elif [ -n "$VK_INTEGRATED" ]; then
+  NOTE="; integrated GPU ${VK_INTEGRATED#*|} not used (GPU_INTEGRATED=true in tensoros.conf to try it)"
+fi
+
 if [ -f "$RUN/force_cpu" ]; then
+  KIND=""; NOTE=""
   NGL=0; COMPUTE="CPU (chosen in the boot menu)"
-elif gpu_usable; then
+elif [ -n "$KIND" ]; then
   case "$GPU_LAYERS" in
-    0)    NGL=0; COMPUTE="CPU (GPU_LAYERS=0 in tensoros.conf; GPU available: $GPU_STATUS)" ;;
-    auto) NGL=auto; COMPUTE="GPU: $GPU_STATUS" ;;
-    *)    NGL=$GPU_LAYERS; COMPUTE="GPU: $GPU_STATUS (GPU_LAYERS=$GPU_LAYERS)" ;;
+    0)    KIND=""; NGL=0; COMPUTE="CPU (GPU_LAYERS=0 in tensoros.conf; GPU available: $GPU_DESC)" ;;
+    auto) NGL=auto; COMPUTE="GPU: $GPU_DESC" ;;
+    *)    NGL=$GPU_LAYERS; COMPUTE="GPU: $GPU_DESC (GPU_LAYERS=$GPU_LAYERS)" ;;
   esac
 else
+  case "$GPU_STATUS" in
+    "no NVIDIA GPU found") WHY="no supported GPU found" ;;
+    *) WHY="$GPU_STATUS" ;;
+  esac
   case "$GPU_LAYERS" in
-    auto) NGL=0; COMPUTE="CPU, because no GPU is usable: $GPU_STATUS" ;;
+    auto) NGL=0; COMPUTE="CPU, because no GPU is usable: $WHY$NOTE" ;;
     0)    NGL=0; COMPUTE="CPU (GPU_LAYERS=0 in tensoros.conf)" ;;
-    *)    echo "No usable NVIDIA GPU ($GPU_STATUS), and tensoros.conf requires one (GPU_LAYERS=$GPU_LAYERS). Set GPU_LAYERS=auto to fall back to the CPU, or choose 'CPU only' in the boot menu."
+    *)    echo "No usable GPU ($WHY$NOTE), and tensoros.conf requires one (GPU_LAYERS=$GPU_LAYERS). Set GPU_LAYERS=auto to fall back to the CPU, or choose 'CPU only' in the boot menu."
           rm -f "$RUN/compute.env" "$RUN/compute"
           exit 1 ;;
   esac
 fi
 
-# Values are from a fixed set or validated numbers; COMPUTE is quoted safely
-# (single quotes inside it are replaced).
-printf "NGL='%s'\nCOMPUTE='%s'\n" "$NGL" "$(printf '%s' "$COMPUTE" | tr "'" '"')" > "$RUN/compute.env"
+case "$KIND" in
+  cuda)   DEVICE=""; VK_VISIBLE="" ;;   # all CUDA GPUs, no Vulkan devices
+  vulkan) DEVICE="" ;;                  # the chosen Vulkan devices (VK_VISIBLE); no NVIDIA
+  *)      DEVICE=none; VK_VISIBLE="" ;; # CPU only: no GPU even for prompt processing
+esac
+
+# Values are from a fixed set, validated numbers or device indices; COMPUTE is
+# quoted safely (single quotes inside it are replaced).
+printf "NGL='%s'\nDEVICE='%s'\nVK_VISIBLE='%s'\nCOMPUTE='%s'\n" "$NGL" "$DEVICE" "$VK_VISIBLE" \
+  "$(printf '%s' "$COMPUTE" | tr "'" '"')" > "$RUN/compute.env"
 printf '%s\n' "$COMPUTE" > "$RUN/compute"

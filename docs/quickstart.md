@@ -20,8 +20,11 @@ normal PC again.
    * `API key`: shown on the first boot only. It is also saved on the USB stick in
      `.tensoros/api_key` (plug the stick into any computer to read it), and
      `tensor key` prints it on the TensorOS console.
-   * `Compute`: GPU or CPU. With an NVIDIA RTX 20-series or newer, the model runs on
-     the GPU; otherwise it runs on the CPU, and the screen says so.
+   * `Compute`: GPU or CPU. TensorOS uses the best GPU it finds: an NVIDIA RTX
+     20-series or newer, otherwise an AMD Radeon or Intel Arc graphics card
+     (through Vulkan). Otherwise it runs on the CPU, and the screen says so. GPUs
+     built into the processor are used only with `GPU_INTEGRATED=true` (they share
+     the system RAM, so they're not always faster than the CPU).
 
 ## 2. Use the API
 
@@ -40,7 +43,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://192.168.1.50:8080/v1", api_key="<your key>")
 r = client.chat.completions.create(
-    model="Qwen3-1.7B-Q8_0",   # the name in `tensor status` (or GET /v1/models)
+    model="Qwen3-8B-Q4_K_M",   # the name in `tensor status` (or GET /v1/models)
     messages=[{"role": "user", "content": "Hello!"}],
 )
 print(r.choices[0].message.content)
@@ -52,7 +55,7 @@ import OpenAI from "openai";
 
 const client = new OpenAI({ baseURL: "http://192.168.1.50:8080/v1", apiKey: "<your key>" });
 const r = await client.chat.completions.create({
-  model: "Qwen3-1.7B-Q8_0",   // the name in `tensor status` (or GET /v1/models)
+  model: "Qwen3-8B-Q4_K_M",   // the name in `tensor status` (or GET /v1/models)
   messages: [{ role: "user", content: "Hello!" }],
 });
 console.log(r.choices[0].message.content);
@@ -77,7 +80,8 @@ with `tensor config` on TensorOS); changes apply on the next boot.
 | `MODEL` | the `.gguf` file to serve, inside `models/` |
 | `PORT` | API port (default 8080) |
 | `CONTEXT` | context window in tokens (default 8192) |
-| `GPU_LAYERS` | `auto` (default: GPU if usable, else CPU), `all` (GPU or refuse), or a number |
+| `GPU_LAYERS` | `auto` (default: best GPU if usable, else CPU), `all` (GPU or refuse), or a number |
+| `GPU_INTEGRATED` | `false` (default) or `true`: also use a GPU built into the processor |
 | `ALLOW_LAN` | `true`: reachable from the network; `false`: this machine only |
 | `API_KEY` | empty: TensorOS generates one; or set your own (16+ characters) |
 | `WIFI_SSID`, `WIFI_PASSWORD`, `WIFI_COUNTRY` | Wi-Fi, used when no cable is connected |
@@ -97,13 +101,19 @@ connected Ethernet cable always wins.
 
 ## 4. Models
 
-Copy any `.gguf` file into the `models` folder on the stick and set `MODEL=` in
+A ready stick has two models from Qwen (Apache 2.0):
+* `Qwen3-8B-Q4_K_M` (5.0 GB, the default): a capable assistant. It fits entirely
+  on an 8 GB GPU; on smaller GPUs or the CPU it works too, more slowly.
+* `Qwen3-1.7B-Q8_0` (1.8 GB): small and fast, for quick tests or weak machines
+  (`tensor use models/Qwen3-1.7B-Q8_0.gguf`).
+
+Copy any other `.gguf` file into the `models` folder on the stick and set `MODEL=` in
 `tensoros.conf`. Or, on TensorOS itself:
 
 ```
-tensor pull Qwen/Qwen3-8B-GGUF Qwen3-8B-Q4_K_M.gguf   # download, checksum-verified
+tensor pull Qwen/Qwen3-8B-GGUF Qwen3-8B-Q6_K.gguf   # download, checksum-verified
 tensor models                                       # list what's on the stick
-tensor use models/Qwen3-8B-Q4_K_M.gguf              # switch to it
+tensor use models/Qwen3-8B-Q6_K.gguf                 # switch to it
 ```
 
 ## 5. On the machine: the `tensor` command

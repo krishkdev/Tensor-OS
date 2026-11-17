@@ -87,10 +87,11 @@ Planned later (not in v0.2): a third, encrypted state partition for secrets (Pha
 
 ### Configuration (`tensoros.conf`)
 ```
-MODEL=models/Qwen3-1.7B-Q8_0.gguf
+MODEL=models/Qwen3-8B-Q4_K_M.gguf
 PORT=8080
 CONTEXT=8192
 GPU_LAYERS=auto
+GPU_INTEGRATED=false
 ALLOW_LAN=true
 API_KEY=
 ```
@@ -185,7 +186,15 @@ Goal: boots on any modern 64-bit PC, uses the best AI hardware it finds, reports
    * QEMU: `SECURE_BOOT=1` (default; key pre-enrolled with virt-fw-vars), `0`, `nokey`, `tamper`; `FIRMWARE=bios`. Under WSL2, KVM crashes on SMM calls from a running kernel (nested-virt bug), so the Secure Boot self-test uses GRUB entry `y` (`efi=noruntime`).
    * Legacy BIOS: GRUB `boot.img` in the MBR + `core.img` before partition 1; `write_usb.ps1` writes them.
    * Not yet tested on real hardware, including MokManager on a real PC and the signed NVIDIA driver under lockdown.
-6. **AMD and Intel GPUs via llama.cpp's Vulkan backend** (kernel graphics drivers + Mesa). May slip to Phase 4.
+6. **AMD and Intel GPUs via llama.cpp's Vulkan backend** (kernel graphics drivers + Mesa). ⏳ Built 2026-11-16:
+   * `libggml-vulkan.so` (loadable backend, 32 MB). Build tools (glslc, Vulkan/SPIR-V headers) are unpacked from Ubuntu packages into `$BUILD_DIR/vulkan-sdk`, no sudo.
+   * Kernel: `amdgpu` (with display core) and `i915` as modules plus their firmware (`linux-firmware-amd-graphics`, `-intel-graphics`). The probe loads them only when such a GPU is present; they take the console over from efifb. "CPU only" in the boot menu skips them too (`/run/modprobe.d`).
+   * Rootfs: `libvulkan1`, `mesa-vulkan-drivers` (RADV, ANV), `vulkan-tools`. `scripts/rootfs-hooks/prune-mesa.sh` removes Mesa's other drivers and hides lavapipe (software Vulkan) from the loader; only the self-test uses it. SquashFS 626 → 719 MB.
+   * `/init` lists devices with `vulkaninfo --summary` (`/run/tensoros/vulkan_devices`: index, type, vendor, name). `tensor-compute` picks one kind only, never a mix: NVIDIA (CUDA), then graphics cards (Vulkan), then integrated GPUs only with **`GPU_INTEGRATED=true`** (new key, default false: they share system RAM and aren't measured to beat the CPU). It passes `GGML_VK_VISIBLE_DEVICES` and `--device` (`none` = CPU only, which also stops llama.cpp using a GPU for prompt processing).
+   * llama-server runs with `--log-verbosity 4`: this llama.cpp logs "offloaded N/M layers" only at trace level. The log is in RAM (~8 MB cap).
+   * Kernel 6.6 limits: AMD RX 9000 (RDNA 4) and Intel Battlemage / Lunar Lake need newer kernels; they show as "GPU without a driver". Intel Gen 7/8 (Haswell/Broadwell) Vulkan is dropped.
+   * QEMU: GRUB entry `k` (`GRUB_KEY=k SECURE_BOOT=0 scripts/run_qemu.sh --usb --smoke`) runs the model through the Vulkan backend on lavapipe.
+   * Not yet tested on a real AMD or Intel GPU, including the console takeover and whether an integrated GPU beats the CPU (Nitro checklist has a `llama-bench` comparison for the 760M).
 Later, only if users ask: older NVIDIA (GTX 10, MX) via NVIDIA's closed driver.
 
 Developer usability (alongside the above, mostly from Ubuntu packages). ✅ Built and passing QEMU (2026-11-16):
@@ -194,7 +203,7 @@ Developer usability (alongside the above, mostly from Ubuntu packages). ✅ Buil
 * `nano`, `curl`, `jq`.
 * `docs/quickstart.md`.
 * The self-test logs in over SSH with a throwaway test key (only on the test image), runs `tensor status` and `tensor chat`, checks that a wrong SSH key is refused, and pulls a small GGUF, refusing a wrong checksum.
-* Not yet: Qwen3 8B as the default test model.
+* Qwen3 8B Q4_K_M (official Qwen repo, Apache 2.0, 5.0 GB, checksum pinned in `fetch_model.sh`) is the default model on real drives; Qwen3 1.7B Q8_0 is also on them for quick tests and is the only model on the QEMU test image (a VM runs it on the CPU). ✅ 2026-11-16; not yet run on the Nitro.
 
 Original list:
 * `curl` (built with HTTPS support).

@@ -84,7 +84,8 @@ if (-not $disk) { Die "Disk $DiskNumber not found. Use -List." }
 if ($disk.BusType -ne 'USB') { Die "Disk $DiskNumber is a $($disk.BusType) disk, not USB. Refusing." }
 if ($disk.IsBoot -or $disk.IsSystem) { Die "Disk $DiskNumber is a boot/system disk. Refusing." }
 if ($disk.Size -gt 256GB) { Die "Disk $DiskNumber is larger than 256 GB; refusing as a safety measure." }
-$needGB = ($bootMB / 1024) + 4
+$dataGB = ((Get-ChildItem $dataSrc -Recurse -File | Measure-Object Length -Sum).Sum) / 1GB
+$needGB = [math]::Ceiling(($bootMB / 1024) + $dataGB + 2)   # + 2 GB for logs, reports, a pulled model
 if ($disk.Size -lt $needGB * 1GB) { Die ("Disk {0} is too small ({1:N1} GB); need at least {2:N0} GB." -f $DiskNumber, ($disk.Size / 1GB), $needGB) }
 
 function Copy-Tree($src, $dstRoot) {

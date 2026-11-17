@@ -42,16 +42,27 @@ fi
 # GPU or CPU (GPU_LAYERS, boot menu, what the boot found): see tensor-compute.
 why=$(/usr/lib/tensoros/tensor-compute) || fail "$why"
 . "$RUN/compute.env"
+# Only the chosen GPU kind is visible to llama.cpp (no splitting the model
+# between e.g. an RTX card and an integrated GPU). See tensor-compute.
+export GGML_VK_VISIBLE_DEVICES="$VK_VISIBLE"
+[ -f "$RUN/vk_driver_files" ] && export VK_DRIVER_FILES="$(cat "$RUN/vk_driver_files")"   # self-test only
+DEVICE_ARGS=""
+[ -n "$DEVICE" ] && DEVICE_ARGS="--device $DEVICE"
 
 event "starting $MODEL_NAME on $COMPUTE (port $PORT, context $CONTEXT, gpu layers $NGL, LAN $ALLOW_LAN)"
 echo starting > "$RUN/inferenced.state"
 
 # --api-key-file keeps the key out of the process list (ps).
+# --log-verbosity 4: this llama.cpp only logs "offloaded N/M layers to GPU" (shown
+# on the banner and in tensor status) at trace level. It also logs ~30 lines per
+# request, which is fine: the service log is in RAM, capped at ~8 MB (log/config).
 exec "$LLAMA_SERVER" \
+  --log-verbosity 4 \
   --model "$MODEL_PATH" \
   --alias "$MODEL_NAME" \
   --host "$HOST" \
   --port "$PORT" \
   --ctx-size "$CONTEXT" \
   --n-gpu-layers "$NGL" \
+  $DEVICE_ARGS \
   --api-key-file "$RUN/api_key"

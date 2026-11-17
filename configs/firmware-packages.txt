@@ -10,3 +10,6 @@ linux-firmware-intel-wireless     # iwlwifi
 linux-firmware-mediatek           # MT7921 / MT7922
 linux-firmware-qualcomm-wireless  # ath10k
 linux-firmware-broadcom-wireless  # brcmfmac
+# GPUs for AI through Vulkan (Phase 3 step 6): amdgpu, i915
+linux-firmware-amd-graphics       # amdgpu (Radeon RX, Ryzen integrated graphics)
+linux-firmware-intel-graphics     # i915 (Intel integrated graphics, Arc)
