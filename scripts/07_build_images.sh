@@ -24,26 +24,39 @@
 #                  Qwen3-8B-Q4_K_M.gguf); the first one is the one tensoros.conf selects
 #   IMAGES         which images to build (default "lite ready")
 #   COMPRESS=0     leave the .img files uncompressed (for QEMU tests)
+#   BASE=debian    images of the Debian-based TensorOS (scripts/debian/20_usb.sh
+#                  output; default version v0.4-dev). UEFI only for now: no
+#                  legacy BIOS boot code. The first-boot growing is
+#                  tensor-expand.service there.
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-VERSION="${VERSION:-v0.3}"
+BASE="${BASE:-appliance}"
+if [[ "$BASE" == debian ]]; then
+  VERSION="${VERSION:-v0.4-dev}"; USB="$BUILD_DIR/debian/usb"; ID="TensorOS $VERSION (Debian base)"
+  CONF="$REPO_DIR/rootfs_overlay/usr/share/tensoros/tensoros.conf.default"; BIOS=0
+else
+  VERSION="${VERSION:-v0.3}"; USB="$BUILD_DIR/usb"; ID="TensorOS $VERSION"
+  CONF="$USB/data/tensoros.conf"; BIOS=1
+fi
 READY_MODELS="${READY_MODELS:-Qwen3-8B-Q4_K_M.gguf}"
 IMAGES="${IMAGES:-lite ready}"
 COMPRESS="${COMPRESS:-1}"
-USB="$BUILD_DIR/usb"
 OUTDIR="${IMAGES_DIR:-$BUILD_DIR/images}"
 WORK="$OUTDIR/.work"
 KERNEL="$BUILD_DIR/bzImage"
 BUSYBOX="$BUILD_DIR/busybox-static"
 
-for f in "$USB/boot/tensoros.id" "$USB/bios/boot.img" "$USB/bios/core.img" "$USB/boot-partition-mb" "$KERNEL" "$BUSYBOX"; do
-  [[ -e "$f" ]] || die "Missing $f; run scripts/06_build_usb.sh (and the earlier steps) first"
+need=("$USB/boot/tensoros.id" "$USB/boot-partition-mb" "$CONF" "$KERNEL" "$BUSYBOX")
+[[ $BIOS == 1 ]] && need+=("$USB/bios/boot.img" "$USB/bios/core.img")
+for f in "${need[@]}"; do
+  # (the helper VM uses the stage-1 kernel and BusyBox: 01_build_kernel.sh, 02_build_rootfs.sh)
+  [[ -e "$f" ]] || die "Missing $f; run scripts/06_build_usb.sh or scripts/debian/20_usb.sh (and the earlier steps) first"
 done
 for t in mkfs.vfat mcopy mkfs.exfat mke2fs sfdisk qemu-system-x86_64 cpio xz sha256sum; do
   command -v "$t" >/dev/null || die "$t not found (apt install dosfstools mtools exfatprogs e2fsprogs fdisk qemu-system-x86 cpio xz-utils)"
 done
-grep -qx "TensorOS $VERSION" "$USB/boot/tensoros.id" || die "usb/ was built for $(cat "$USB/boot/tensoros.id"), not $VERSION"
+grep -qx "$ID" "$USB/boot/tensoros.id" || die "usb/ was built for $(cat "$USB/boot/tensoros.id"), not $VERSION"
 BOOT_PART_MB=$(cat "$USB/boot-partition-mb")
 mkdir -p "$OUTDIR" "$WORK"
 
@@ -95,7 +108,7 @@ build_image() {  # build_image <lite|ready>
   log "Building $name.img"
   # Data partition contents: the same defaults a write_usb.ps1 drive gets.
   rm -rf "$data"; mkdir -p "$data/models"
-  sed 's/\r$//' "$USB/data/tensoros.conf" | sed 's/$/\r/' > "$data/tensoros.conf"   # Notepad-friendly
+  sed 's/\r$//' "$CONF" | sed 's/$/\r/' > "$data/tensoros.conf"   # Notepad-friendly
   if [[ "$kind" == ready ]]; then
     local m first=""
     for m in $READY_MODELS; do
@@ -135,8 +148,8 @@ start=$(( SECT + boot_sectors )), size=$data_sectors, type=7
 EOF
   dd if="$bootp" of="$img" bs=1M seek=$(( SECT / 2048 )) conv=notrunc,sparse status=none
   dd if="$datap" of="$img" bs=1M seek=$(( (SECT + boot_sectors) / 2048 )) conv=notrunc,sparse status=none
-  dd if="$USB/bios/boot.img" of="$img" bs=440 count=1 conv=notrunc status=none
-  dd if="$USB/bios/core.img" of="$img" bs=512 seek=1 conv=notrunc status=none
+  [[ $BIOS == 1 ]] && dd if="$USB/bios/boot.img" of="$img" bs=440 count=1 conv=notrunc status=none
+  [[ $BIOS == 1 ]] && dd if="$USB/bios/core.img" of="$img" bs=512 seek=1 conv=notrunc status=none
   rm -f "$bootp" "$datap"; rm -rf "$data"
   log "  $name.img: $(( $(stat -c %s "$img") / 1048576 )) MB (boot ${BOOT_PART_MB} MB + data ${data_mb} MB)"
 

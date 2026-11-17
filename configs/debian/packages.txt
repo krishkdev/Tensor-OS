@@ -42,6 +42,7 @@ firmware-intel-graphics
 
 # Data partition (exFAT) and hardware inspection
 exfatprogs
+fdisk
 pciutils
 usbutils
 

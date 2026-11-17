@@ -1,6 +1,22 @@
 # Plan: moving TensorOS onto a Debian 13 base
 
-Status: **decided 2026-11-17. D1–D4 built and passing in QEMU (2026-11-17);** D5 not started.
+Status: **decided 2026-11-17. D1–D5 built and passing in QEMU (2026-11-17).** Next: the Nitro real-hardware test on this base, then the AI layer.
+
+### D5 result (2026-11-17)
+* `BASE=debian bash scripts/07_build_images.sh` builds `tensoros-v0.4-dev-{lite,ready}.img.xz`
+  from `scripts/debian/20_usb.sh`'s boot files: **Lite 1.3 GB, Ready 6.0 GB** to download
+  (v0.3: 0.72 / 5.4 GB). Same layout as before (MBR, FAT32 `TENSOROS`, exFAT
+  `TENSOR_DATA`, filled by the helper VM), boot partition sized for A/B updates
+  (4.4 GB), so Lite needs an 8 GB stick.
+* First boot grows the data partition: `tensor-expand.service` (before `data.mount`),
+  the same steps as stage 1's `/init` (files to RAM, `sfdisk -N 2`, `partx -u`,
+  `mkfs.exfat`, copy back, `diff -r`). `fdisk` added to the packages.
+* `BASE=debian bash scripts/test_images.sh`: 12 GB virtual stick, Secure Boot on with
+  Microsoft's keys only: grows to the end of the stick and the full self-test passes;
+  second boot doesn't grow again; with 2 GB RAM it doesn't grow and says why (and,
+  unlike v0.3, the model still runs: the OS isn't held in RAM). All pass.
+* UEFI only: no legacy BIOS boot code yet (open decision 3 below). Not yet: flashing
+  with Rufus/Etcher on a real stick, a real PC's first boot.
 
 ### D4 result (2026-11-17)
 * The system was already read-only (D1: live-boot SquashFS + RAM overlay). D4 adds

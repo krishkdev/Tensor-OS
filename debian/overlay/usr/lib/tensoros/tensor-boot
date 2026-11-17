@@ -119,6 +119,8 @@ if mountpoint -q /data; then
 else
   DATA_STATUS="not found (no partition labelled TENSOR_DATA)"
 fi
+# First boot of a flashed image (tensor-expand.service)
+[ -s "$RUN/expand_status" ] && DATA_STATUS="$DATA_STATUS; $(cat "$RUN/expand_status")"
 echo "$DATA_STATUS" > "$RUN/data_status"
 echo "data_done $(now)" >> "$RUN/boot_times"
 

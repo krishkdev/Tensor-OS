@@ -4,8 +4,12 @@ TensorOS comes as one image file in two versions:
 
 | Image | Contents | Size to download | Stick |
 |---|---|---|---|
-| `tensoros-<version>-lite.img.xz` | the OS; add your own model | 722 MB (v0.3) | 4 GB or more |
-| `tensoros-<version>-ready.img.xz` | the OS + Qwen3 8B (the default model) | 5.4 GB (v0.3) | 16 GB or more |
+| `tensoros-<version>-lite.img.xz` | the OS; add your own model | 1.3 GB (v0.4, Debian base with desktop); 722 MB (v0.3) | 8 GB or more (v0.4); 4 GB (v0.3) |
+| `tensoros-<version>-ready.img.xz` | the OS + Qwen3 8B (the default model) | 6.0 GB (v0.4); 5.4 GB (v0.3) | 16 GB or more |
+
+v0.4 (the Debian base) boots through UEFI only, with Secure Boot on or off; v0.3
+also boots on legacy BIOS. v0.4 keeps room on the stick for a second copy of the
+OS, for safe updates (`tensor update`), which is why it needs a bigger stick.
 
 Writing the image **erases the whole stick**. Pick the right drive.
 

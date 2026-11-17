@@ -1,0 +1,18 @@
+[Unit]
+Description=TensorOS: grow the data partition on the first boot of a flashed image
+# Runs before the data partition is mounted. No Wants= on the device: without a
+# data partition, fstab's 15 s device timeout applies and this is skipped.
+DefaultDependencies=no
+After=dev-disk-by\x2dlabel-TENSOR_DATA.device
+Before=data.mount
+ConditionPathExists=/dev/disk/by-label/TENSOR_DATA
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/tensoros/tensor-expand
+TimeoutStartSec=30min
+StandardOutput=journal+console
+
+[Install]
+WantedBy=data.mount

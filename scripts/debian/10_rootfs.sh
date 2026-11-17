@@ -104,7 +104,7 @@ mmdebstrap \
   --customize-hook="sh \"$REPO_DIR/scripts/rootfs-hooks/prune-mesa.sh\" \"\$1\"" \
   --customize-hook='chroot "$1" ldconfig' \
   --customize-hook="chroot \"\$1\" depmod -a $KREL" \
-  --customize-hook='chroot "$1" systemctl enable tensor-boot.service tensor-inferenced.service tensor-ready.service tensor-console@tty2.service tensor-selftest.service NetworkManager.service' \
+  --customize-hook='chroot "$1" systemctl enable tensor-expand.service tensor-boot.service tensor-inferenced.service tensor-ready.service tensor-console@tty2.service tensor-selftest.service NetworkManager.service' \
   --customize-hook="$DESKTOP_HOOK" \
   --customize-hook='chroot "$1" update-initramfs -u -k all' \
   --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi /usr/lib/tensoros/ggml/*.so; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \

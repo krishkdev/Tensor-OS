@@ -1,0 +1,63 @@
+#!/bin/sh
+# tensor-expand: first boot of a flashed image (D5; tensor-expand.service, before
+# the data partition is mounted). The same as stage 1's /init did:
+#
+# Flashable images carry a small exFAT data partition with the marker
+# .tensoros-expand, so the download stays small; the stick is usually much
+# bigger. Copy the partition's files to RAM, extend partition 2 to the end of
+# the stick, format it again (exFAT, same label), copy the files back and
+# compare every one; then the marker goes. Without enough free RAM it waits for
+# a later boot (TensorOS works either way; only part of the stick is used).
+# Drives without the marker (written by write_usb.ps1) are never touched.
+# The result goes to /run/tensoros/expand_status for the boot screen.
+
+RUN=/run/tensoros; mkdir -p "$RUN"
+status() { echo "$*" > "$RUN/expand_status"; echo "tensor-expand: $*"; }
+dev=$(readlink -f /dev/disk/by-label/TENSOR_DATA 2>/dev/null)
+[ -b "$dev" ] || exit 0
+[ "$(blkid -o value -s TYPE "$dev" 2>/dev/null)" = exfat ] || exit 0
+part=${dev##*/}
+[ "$(cat "/sys/class/block/$part/partition" 2>/dev/null)" = 2 ] || exit 0
+disk=$(basename "$(readlink -f "/sys/class/block/$part/..")")
+[ -b "/dev/$disk" ] || exit 0
+start=$(cat "/sys/class/block/$part/start"); size=$(cat "/sys/class/block/$part/size")
+total=$(cat "/sys/block/$disk/size")
+# Worth it only with at least 1 GiB (2097152 sectors) free after the partition.
+[ $(( total - start - size )) -ge 2097152 ] || exit 0
+
+src=/run/expand-src ram=/run/expand-ram
+mkdir -p "$src"
+mount -t exfat -o ro "$dev" "$src" 2>/dev/null || exit 0
+if [ ! -f "$src/.tensoros-expand" ]; then umount "$src"; exit 0; fi
+used=$(du -sk "$src" | cut -f1)
+avail=$(awk '/^MemAvailable/ {print $2}' /proc/meminfo)
+need=$(( used + 1048576 ))   # the files + 1 GiB left for the system
+if [ "$avail" -lt "$need" ]; then
+  status "not grown to the whole stick yet: that needs $((need / 1024)) MB of free RAM, $((avail / 1024)) MB available (retried on the next boot)"
+  umount "$src"; exit 0
+fi
+echo "  First boot: growing the data partition to the whole USB stick ($(( total / 2097152 )) GB)." > /dev/console
+echo "  Copying $((used / 1024)) MB takes a few minutes. Don't turn the PC off." > /dev/console
+mkdir -p "$ram"
+mount -t tmpfs -o "size=$(( used + 65536 ))k,mode=0700" tmpfs "$ram"
+if ! cp -r "$src/." "$ram/" || ! diff -rq "$src" "$ram" >/dev/null; then
+  status "not grown: copying the files to RAM failed (nothing was changed)"
+  umount "$src"; umount "$ram"; exit 0
+fi
+umount "$src"
+# Partition 2 to the end of the disk (partition 1, the running OS, stays mounted
+# and unchanged), tell the kernel about the new size, format.
+if ! echo ',+' | sfdisk -q -N 2 --no-reread --no-tell-kernel "/dev/$disk" > "$RUN/expand.log" 2>&1 \
+   || ! partx -u --nr 2 "/dev/$disk" >> "$RUN/expand.log" 2>&1; then
+  status "not grown: changing the partition table failed (see $RUN/expand.log; the data is unchanged)"
+  umount "$ram"; exit 0
+fi
+if mkfs.exfat -L TENSOR_DATA "$dev" >> "$RUN/expand.log" 2>&1 && mount -t exfat "$dev" "$src" \
+   && cp -r "$ram/." "$src/" && sync && diff -rq "$ram" "$src" >/dev/null; then
+  rm -f "$src/.tensoros-expand"; sync; umount "$src"; umount "$ram"
+  udevadm settle -t 15 2>/dev/null   # the label link points at the new filesystem
+  status "grown to the whole USB stick on this first boot"
+  exit 0
+fi
+# Should not happen. The files are still in RAM: say so loudly.
+status "FAILED while copying the files back (see $RUN/expand.log). A copy is in $ram until power-off; re-flash the stick if files are missing"
