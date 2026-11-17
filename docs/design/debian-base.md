@@ -1,6 +1,31 @@
 # Plan: moving TensorOS onto a Debian 13 base
 
-Status: **decided 2026-11-17. D1 and D2 built and passing in QEMU (2026-11-17);** D3–D5 not started.
+Status: **decided 2026-11-17. D1, D2 and D3 built and passing in QEMU (2026-11-17);** D4–D5 not started.
+
+### D3 result (2026-11-17)
+* Desktop (decided: minimal Wayland, auto-login): **greetd** auto-logs in the
+  user `tensor` (no password) into **labwc**; **waybar** panel with Apps
+  (fuzzel), Chat (Firefox ESR on the local web chat), a live **TensorOS item**
+  ("AI ready · RTX 5050", amber on CPU, tooltip with model/compute/network/API;
+  `tensor-waybar`), network, battery, NetworkManager's tray applet. Right-click
+  menu: status, chat, terminal (foot), Wi-Fi (nmtui), reboot, power off. Keys:
+  Super+Space apps, Super+Enter terminal, Super+T status, Super+C chat.
+* The text status screen moved to tty2 (Ctrl+Alt+F2); the boot menu's "text
+  mode" entry (`x`) skips the desktop and shows it on tty1. `DESKTOP=0` builds
+  the headless system.
+* Firefox ESR policy: no telemetry, no studies, no first-run pages; home page =
+  the local chat. `tensor-desktop` falls back to software rendering when the
+  GPU can't drive the display (e.g. a monitor on an NVIDIA card: our NVIDIA
+  driver is compute-only for now).
+* The desktop user runs TensorOS's admin tools through passwordless sudo
+  (development stage; anyone at the machine has a root shell on the status
+  screen anyway). A real permission model comes with the AI layer.
+* QEMU: the full self-test passes with the desktop running; the self-test checks
+  labwc + waybar run as `tensor` and saves a screenshot (`grim`). RAM with the
+  model loaded and the desktop: 1503 MB used (headless: 1424 MB). SquashFS
+  1.3 GB (headless: 1.0 GB; Firefox is most of the difference).
+* Not yet: a real PC's display (AMD/Intel iGPU, a monitor on an NVIDIA card),
+  checked in VirtualBox's window, input methods/keyboard layouts other than US.
 
 ### D2 result (2026-11-17)
 * `scripts/debian/05_nvidia.sh`: NVIDIA 620.70.06 open modules compiled in a

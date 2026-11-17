@@ -1,0 +1,34 @@
+# D3: the light desktop, on top of configs/debian/packages.txt.
+# A minimal Wayland desktop from small pieces (the base our own AI shell will
+# replace later), auto-login, and a browser for the web chat.
+
+# Session: auto-login (greetd) into labwc, a small Wayland window manager
+greetd
+labwc
+dbus-user-session
+polkitd
+# Panel (with the TensorOS status item), launcher, terminal, wallpaper, notifications
+waybar
+fuzzel
+foot
+swaybg
+mako-notifier
+# Wi-Fi / network menu in the panel (NetworkManager's applet)
+network-manager-applet
+# Graphics: Mesa's OpenGL ES / EGL for the compositor (Vulkan is already there)
+libgl1-mesa-dri
+libegl-mesa0
+libgles2
+libgbm1
+# Apps that still need X11 run through Xwayland
+xwayland
+# Browser for the web chat (Debian's long-term-support Firefox)
+firefox-esr
+# Fonts and icons (emoji too: the models use them)
+fonts-dejavu-core
+fonts-noto-color-emoji
+adwaita-icon-theme
+# The desktop user runs TensorOS's admin tools through sudo (see etc/sudoers.d)
+sudo
+# Screenshots (also used by the self-test)
+grim

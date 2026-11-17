@@ -153,6 +153,24 @@ else
   smoke "API not ready: $(cat "$RUN/inferenced.error" 2>/dev/null || infer_log -n 5 2>/dev/null | tr '\n' ' ')"
 fi
 
+# --- Desktop (D3): auto-login session, window manager, panel; a screenshot ---------
+if systemctl is-enabled -q greetd.service 2>/dev/null; then
+  t=0; while ! pgrep -u tensor -x waybar >/dev/null && [ "$t" -lt 120 ]; do sleep 2; t=$((t + 2)); done
+  if pgrep -u tensor -x labwc >/dev/null && pgrep -u tensor -x waybar >/dev/null; then
+    uid=$(id -u tensor); sleep 8   # let the panel's TensorOS item update
+    sock=$(ls /run/user/$uid/ 2>/dev/null | grep -m1 '^wayland-[0-9]*$')
+    if sudo -u tensor env XDG_RUNTIME_DIR=/run/user/$uid WAYLAND_DISPLAY=$sock grim /tmp/desktop.png 2>/tmp/grim.err; then
+      [ -d /data/.tensoros-test ] && cp /tmp/desktop.png /data/.tensoros-test/desktop.png && sync
+      ok "desktop running (labwc + waybar as tensor, $sock); screenshot saved"
+    else
+      ok "desktop running (labwc + waybar as tensor); screenshot failed: $(head -c 120 /tmp/grim.err)"
+    fi
+    ok "RAM with the desktop: $(free -m | awk '/^Mem:/ {print $3 " MB used, " $7 " MB available"}')"
+  else
+    smoke "desktop not running: $(journalctl -q -o cat -u greetd.service -n 6 | tr '\n' ' ')"
+  fi
+fi
+
 ok "RAM: $(free -m | awk '/^Mem:/ {print $3 " MB used, " $7 " MB available"}')"
 ok "boot timeline: $(tr '\n' ' ' < "$RUN/boot_times")"
 [ "$fail" = 0 ] && echo "TENSOROS_SMOKE_PASS" || echo "TENSOROS_SMOKE_FAIL"

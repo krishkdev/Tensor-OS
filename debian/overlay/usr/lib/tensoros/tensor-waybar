@@ -1,0 +1,31 @@
+#!/bin/sh
+# tensor-waybar: the TensorOS item in the desktop panel (waybar custom module,
+# run every 5 s). Prints one JSON line: text, tooltip, class (ready / loading /
+# down / cpu), from the same status files as tensor status.
+RUN=/run/tensoros
+port=$(sed -n "s/^PORT='\(.*\)'\$/\1/p" "$RUN/runtime.env" 2>/dev/null); port=${port:-8080}
+model=$(sed -n "s/^MODEL_NAME='\(.*\)'\$/\1/p" "$RUN/runtime.env" 2>/dev/null)
+compute=$(cat "$RUN/compute" 2>/dev/null)
+
+case "$(curl -s -o /dev/null -m 2 -w '%{http_code}' "http://127.0.0.1:$port/health")" in
+  200) state=ready; text="AI ready" ;;
+  503) state=loading; text="AI loading" ;;
+  *)   state=down; text="AI off" ;;
+esac
+[ -f "$RUN/config.ok" ] || { state=down; text="AI: settings error"; }
+
+case "$compute" in
+  GPU:*) where=$(printf '%s' "${compute#GPU: }" | cut -d, -f1 | sed 's/NVIDIA GeForce //; s/ Laptop GPU//') ;;
+  CPU*)  where="CPU"; [ "$state" = ready ] && state=cpu ;;
+  *)     where="" ;;
+esac
+[ -n "$where" ] && text="$text · $where"
+[ -f "$RUN/nvidia_needs_key" ] && text="$text · NVIDIA needs setup"
+
+tip="Model: ${model:-none}
+Compute: ${compute:-unknown}
+Network: $(cat "$RUN/net_status" 2>/dev/null)
+API: http://$(cat "$RUN/lan_ip" 2>/dev/null || echo 127.0.0.1):$port/v1
+Click for the TensorOS status screen."
+
+jq -cn --arg t "$text" --arg tt "$tip" --arg c "$state" '{text: $t, tooltip: $tt, class: $c}'

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=TensorOS Chat
+Comment=Chat with the local model (web chat)
+Exec=firefox-esr --new-window http://127.0.0.1:8080
+Icon=internet-chat
+Categories=Network;

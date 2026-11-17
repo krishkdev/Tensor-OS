@@ -1,0 +1,5 @@
+# Started with the desktop (labwc runs this with sh).
+swaybg -c '#1b1f2a' >/dev/null 2>&1 &
+waybar >/dev/null 2>&1 &
+mako >/dev/null 2>&1 &
+nm-applet --indicator >/dev/null 2>&1 &

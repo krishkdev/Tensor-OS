@@ -1,13 +1,14 @@
 [Unit]
-Description=TensorOS status screen on the first console (tty1)
+Description=TensorOS status screen on %I
+# On tty2 next to the desktop (Ctrl+Alt+F2); on tty1 in text mode (boot menu).
 After=tensor-boot.service systemd-user-sessions.service
-Conflicts=getty@tty1.service
+Conflicts=getty@%i.service
 
 [Service]
 ExecStart=/usr/lib/tensoros/tensor-console
 StandardInput=tty
 StandardOutput=tty
-TTYPath=/dev/tty1
+TTYPath=/dev/%I
 TTYReset=yes
 TTYVHangup=yes
 Environment=TERM=linux HOME=/root

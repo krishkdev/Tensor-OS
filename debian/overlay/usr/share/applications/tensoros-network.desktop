@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi and Network
+Exec=foot -T Network sudo nmtui
+Icon=network-wireless
+Categories=System;

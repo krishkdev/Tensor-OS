@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Right-click on the desktop. -->
+<openbox_menu>
+  <menu id="root-menu" label="">
+    <item label="TensorOS status"><action name="Execute" command="foot -T TensorOS sudo /usr/lib/tensoros/tensor-console"/></item>
+    <item label="Chat (web)"><action name="Execute" command="firefox-esr --new-window http://127.0.0.1:8080"/></item>
+    <item label="Terminal"><action name="Execute" command="foot"/></item>
+    <item label="Wi-Fi and network"><action name="Execute" command="foot -T Network sudo nmtui"/></item>
+    <item label="All apps"><action name="Execute" command="fuzzel"/></item>
+    <separator/>
+    <item label="Reboot"><action name="Execute" command="systemctl reboot"/></item>
+    <item label="Power off"><action name="Execute" command="systemctl poweroff"/></item>
+  </menu>
+</openbox_menu>

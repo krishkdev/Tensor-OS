@@ -1,0 +1,8 @@
+* { font-family: "DejaVu Sans", sans-serif; font-size: 13px; }
+window#waybar { background: #10131a; color: #d8dee9; }
+#custom-apps, #custom-chat, #custom-tensoros, #clock, #network, #battery, #tray { padding: 0 10px; }
+#custom-apps { font-weight: bold; }
+#custom-tensoros.ready   { color: #a3e3a0; }
+#custom-tensoros.loading { color: #ebcb8b; }
+#custom-tensoros.down    { color: #ff8a80; }
+#custom-tensoros.cpu     { color: #ebcb8b; }

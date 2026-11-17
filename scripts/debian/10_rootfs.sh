@@ -75,6 +75,17 @@ ln -sf /dev/null "$STAGE/etc/systemd/system/getty@tty1.service"
 
 # --- 2. Debian rootfs (rootless) + our files -------------------------------------------------
 mapfile -t PKGS < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$PKG_FILE" | grep -v '^$')
+# D3: the desktop (DESKTOP=0 builds the headless D1 system). The desktop user
+# "tensor" (no password; auto-login), graphical boot by default; the text
+# status screen sits on tty2 (Ctrl+Alt+F2), or tty1 in text mode.
+DESKTOP="${DESKTOP:-1}"
+if [[ "$DESKTOP" == 1 ]]; then
+  mapfile -t -O "${#PKGS[@]}" PKGS < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$REPO_DIR/configs/debian/packages-desktop.txt" | grep -v '^$')
+  DESKTOP_HOOK='chroot "$1" sh -c "useradd -m -s /bin/bash -G video,render,input,netdev tensor && passwd -d tensor >/dev/null && chmod 0440 /etc/sudoers.d/tensoros && systemctl enable greetd.service && systemctl set-default graphical.target"'
+else
+  rm -rf "$STAGE/etc/greetd" "$STAGE/etc/xdg/labwc" "$STAGE/etc/xdg/waybar" "$STAGE/etc/sudoers.d" "$STAGE/usr/lib/firefox-esr"
+  DESKTOP_HOOK='chroot "$1" systemctl enable tensor-console@tty1.service'
+fi
 # The kernel the NVIDIA modules were built for, exactly (not just "the newest").
 for i in "${!PKGS[@]}"; do [[ "${PKGS[$i]}" == linux-image-amd64 ]] && PKGS[$i]="linux-image-$KREL"; done
 log "Building Debian $DEB_SUITE rootfs with ${#PKGS[@]} packages (mmdebstrap, rootless)"
@@ -93,7 +104,8 @@ mmdebstrap \
   --customize-hook="sh \"$REPO_DIR/scripts/rootfs-hooks/prune-mesa.sh\" \"\$1\"" \
   --customize-hook='chroot "$1" ldconfig' \
   --customize-hook="chroot \"\$1\" depmod -a $KREL" \
-  --customize-hook='chroot "$1" systemctl enable tensor-boot.service tensor-inferenced.service tensor-ready.service tensor-console.service tensor-selftest.service NetworkManager.service' \
+  --customize-hook='chroot "$1" systemctl enable tensor-boot.service tensor-inferenced.service tensor-ready.service tensor-console@tty2.service tensor-selftest.service NetworkManager.service' \
+  --customize-hook="$DESKTOP_HOOK" \
   --customize-hook='chroot "$1" update-initramfs -u -k all' \
   --customize-hook='chroot "$1" sh -c "for f in /usr/bin/llama-server /usr/bin/nvidia-smi /usr/lib/tensoros/ggml/*.so; do [ -e \$f ] || continue; if ldd \$f | grep -q \"not found\"; then echo \"MISSING LIBS for \$f:\"; ldd \$f | grep \"not found\"; exit 1; fi; done"' \
   --customize-hook='rm -rf "$1"/var/cache/apt/* "$1"/var/lib/apt/lists/* "$1"/var/log/*' \

@@ -1,0 +1,18 @@
+#!/bin/sh
+# tensor-desktop: the desktop session (started by greetd as the user "tensor").
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=labwc:wlroots
+export MOZ_ENABLE_WAYLAND=1
+# Virtual machines often have no usable hardware mouse cursor.
+systemd-detect-virt -q -v 2>/dev/null && export WLR_NO_HARDWARE_CURSORS=1
+# GPU rendering first; if the compositor can't start with it (a display only
+# the firmware set up, e.g. a monitor on an NVIDIA card: TensorOS's NVIDIA
+# driver is compute-only for now), software rendering always works.
+start=$(cut -d. -f1 /proc/uptime)
+labwc
+rc=$?
+if [ $(( $(cut -d. -f1 /proc/uptime) - start )) -lt 10 ]; then
+  echo "tensor-desktop: labwc exited at once (rc $rc); retrying with software rendering" >&2
+  export WLR_RENDERER=pixman
+  exec labwc
+fi
+exit $rc

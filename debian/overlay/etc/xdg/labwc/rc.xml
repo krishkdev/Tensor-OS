@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- labwc: keyboard shortcuts. Super = the Windows key. -->
+<labwc_config>
+  <theme><cornerRadius>6</cornerRadius><font name="DejaVu Sans" size="10"/></theme>
+  <keyboard>
+    <default/>
+    <keybind key="W-space"><action name="Execute" command="fuzzel"/></keybind>
+    <keybind key="W-Return"><action name="Execute" command="foot"/></keybind>
+    <keybind key="W-t"><action name="Execute" command="foot -T TensorOS sudo /usr/lib/tensoros/tensor-console"/></keybind>
+    <keybind key="W-c"><action name="Execute" command="firefox-esr --new-window http://127.0.0.1:8080"/></keybind>
+    <keybind key="W-q"><action name="Close"/></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+  </keyboard>
+</labwc_config>

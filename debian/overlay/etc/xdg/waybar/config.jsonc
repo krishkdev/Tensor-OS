@@ -1,0 +1,27 @@
+// TensorOS panel (waybar). The middle-left item is TensorOS itself.
+{
+  "layer": "top",
+  "position": "top",
+  "height": 30,
+  "modules-left": ["custom/apps", "custom/chat", "custom/tensoros"],
+  "modules-center": ["clock"],
+  "modules-right": ["network", "battery", "tray"],
+  "custom/apps": { "format": "  Apps", "on-click": "fuzzel", "tooltip": false },
+  "custom/chat": { "format": "Chat", "on-click": "firefox-esr --new-window http://127.0.0.1:8080", "tooltip": false },
+  "custom/tensoros": {
+    "exec": "/usr/lib/tensoros/tensor-waybar",
+    "return-type": "json",
+    "interval": 5,
+    "on-click": "foot -T TensorOS sudo /usr/lib/tensoros/tensor-console"
+  },
+  "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip": false },
+  "network": {
+    "format-wifi": "Wi-Fi {essid} {signalStrength}%",
+    "format-ethernet": "Wired",
+    "format-disconnected": "No network",
+    "tooltip-format": "{ifname} (the API address is in the TensorOS item)",
+    "on-click": "foot -T Network sudo nmtui"
+  },
+  "battery": { "format": "Battery {capacity}%", "format-charging": "Charging {capacity}%" },
+  "tray": { "spacing": 8 }
+}

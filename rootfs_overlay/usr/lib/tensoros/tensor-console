@@ -166,7 +166,11 @@ while true; do
       b|B)   printf '\e[2J\e[H\e[?25h'; less "$RUN/boot-screen.txt"; printf '\e[2J' ;;
       r|R)   if confirm "Restart the inference server (re-reads tensoros.conf)?"; then tensor restart; pause; fi
              printf '\e[2J' ;;
-      p|P)   if confirm "Power off this machine?"; then printf '\e[2J\e[H\e[?25hPowering off.\n'; sync; poweroff -f; fi
+      p|P)   if confirm "Power off this machine?"; then
+               printf '\e[2J\e[H\e[?25hPowering off.\n'; sync
+               # systemd (Debian base): a clean shutdown; stage 1 has no init system to ask.
+               if [ -d /run/systemd/system ]; then systemctl poweroff; else poweroff -f; fi
+             fi
              printf '\e[2J' ;;
     esac
   fi

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=TensorOS Status
+Comment=AI engine, model, GPU, network, logs
+Exec=foot -T TensorOS sudo /usr/lib/tensoros/tensor-console
+Icon=utilities-system-monitor
+Categories=System;

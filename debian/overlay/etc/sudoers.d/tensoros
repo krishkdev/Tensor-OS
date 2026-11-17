@@ -1,0 +1,5 @@
+# The desktop user may run TensorOS's admin tools (tensor, nmtui, the status
+# screen) as root without a password: anyone at this machine can do that from
+# the console anyway (the status screen has a root shell one key away).
+# Development stage; a real permission model comes with the AI layer.
+tensor ALL=(root) NOPASSWD: ALL
