@@ -1,0 +1,85 @@
+# tensor-net: network functions shared by /init (at boot) and `tensor wifi`
+# (setting up Wi-Fi on the running machine), so both behave the same.
+# POSIX sh; source it, don't run it. Notes for the user collect in $NET_NOTES.
+
+NET_NOTES=${NET_NOTES:-}
+WPA_CTRL=/run/wpa_supplicant
+
+note() { NET_NOTES="${NET_NOTES:+$NET_NOTES; }$*"; }
+drv_of() { basename "$(readlink "/sys/class/net/$1/device/driver" 2>/dev/null)" 2>/dev/null; }
+wired_ifaces() {
+  for i in /sys/class/net/*; do
+    [ -e "$i/device" ] || continue                       # real hardware only
+    [ -e "$i/phy80211" ] || [ -e "$i/wireless" ] && continue
+    echo "${i##*/}"
+  done
+}
+wifi_ifaces() {   # Wi-Fi interfaces, except the self-test's simulated access point
+  ap=$(cat /run/tensoros/wifi_test_ap 2>/dev/null)
+  for i in /sys/class/net/*; do
+    [ -e "$i/phy80211" ] && [ "${i##*/}" != "$ap" ] && echo "${i##*/}"
+  done
+}
+dhcp_on() {   # dhcp_on <iface>: 0 once a lease is bound (udhcpc then stays in the background)
+  udhcpc -i "$1" -n -t 8 -T 2 -p "/run/udhcpc.$1.pid" -s /usr/share/udhcpc/default.script \
+    >"/tmp/udhcpc.$1.log" 2>&1
+}
+addr_of() { ip -4 -o addr show "$1" 2>/dev/null | awk '{print $4; exit}'; }
+
+wifi_unblock() {   # wifi_unblock <iface>: lift a soft block (airplane mode); 1 if a hardware switch blocks it
+  for r in /sys/class/rfkill/rfkill*; do
+    [ "$(cat "$r/type" 2>/dev/null)" = wlan ] || continue
+    echo 0 > "$r/soft" 2>/dev/null
+    [ "$(cat "$r/hard" 2>/dev/null)" = 1 ] && { note "$1: Wi-Fi is switched off by a hardware switch or key"; return 1; }
+  done
+  return 0
+}
+
+wifi_stop() {   # wifi_stop <iface>: stop wpa_supplicant and DHCP on it, drop its address
+  for p in "/run/udhcpc.$1.pid" "/run/wpa_supplicant.$1.pid"; do
+    [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null
+    rm -f "$p"
+  done
+  wpa_cli -p "$WPA_CTRL" -i "$1" terminate >/dev/null 2>&1
+  sleep 0.5
+  ip addr flush dev "$1" 2>/dev/null
+}
+
+wifi_connect() {   # wifi_connect <iface>: join the network in /run/tensoros/wifi.conf, then DHCP
+  w=$1; t=0; state=""
+  wifi_unblock "$w" || return 1
+  ip link set "$w" up 2>/dev/null
+  wpa_supplicant -B -i "$w" -c /run/tensoros/wifi.conf -P "/run/wpa_supplicant.$w.pid" >/tmp/wpa_supplicant.log 2>&1 \
+    || { note "$w: wpa_supplicant failed (see /tmp/wpa_supplicant.log)"; return 1; }
+  while [ "$t" -lt 80 ]; do   # up to 20 s: scan + authenticate
+    state=$(wpa_cli -p "$WPA_CTRL" -i "$w" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+    [ "$state" = COMPLETED ] && break
+    sleep 0.25; t=$((t + 1))
+  done
+  if [ "$state" != COMPLETED ]; then
+    note "Wi-Fi \"$(cat /run/tensoros/wifi_ssid)\" not joined (state ${state:-unknown}: wrong password, out of range, or the network name is wrong?)"
+    return 1
+  fi
+  dhcp_on "$w" || { note "Wi-Fi joined but DHCP got no address on $w"; return 1; }
+}
+
+wifi_scan() {   # wifi_scan <iface>: networks in range, best signal first: "dBm|security|ssid"
+  # security: open | password | enterprise (needs a username: not supported yet)
+  w=$1
+  wifi_unblock "$w" || return 1
+  ip link set "$w" up 2>/dev/null
+  if ! wpa_cli -p "$WPA_CTRL" -i "$w" ping >/dev/null 2>&1; then
+    # Not connected to anything yet: a scan-only wpa_supplicant (no network configured).
+    printf 'ctrl_interface=%s\n' "$WPA_CTRL" > /run/tensoros/wifi-scan.conf
+    wpa_supplicant -B -i "$w" -c /run/tensoros/wifi-scan.conf -P "/run/wpa_supplicant.$w.pid" >/tmp/wpa_supplicant.log 2>&1 || return 1
+    sleep 1
+  fi
+  wpa_cli -p "$WPA_CTRL" -i "$w" scan >/dev/null 2>&1
+  sleep 4
+  wpa_cli -p "$WPA_CTRL" -i "$w" scan_results 2>/dev/null | awk -F'\t' '
+    NR > 1 && $5 != "" && $5 !~ /^\\x00/ {
+      sec = ($4 ~ /EAP/) ? "enterprise" : ($4 ~ /PSK|SAE|WEP/) ? "password" : "open"
+      if (!($5 in best) || $3 > best[$5]) { best[$5] = $3; kind[$5] = sec }
+    }
+    END { for (s in best) print best[s] "|" kind[s] "|" s }' | sort -t'|' -k1,1nr
+}

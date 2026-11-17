@@ -13,6 +13,8 @@
 #   tensor restart             re-read tensoros.conf and restart the inference server
 #   tensor chat                chat with the model on this console
 #   tensor key                 show the API key
+#   tensor wifi [scan|status|connect <name>|forget]
+#                              set up Wi-Fi here: pick a network, connect now, save it
 #   tensor bench [--reps N] [--requests N]
 #                              benchmark this machine (memory, API latency, llama-bench,
 #                              boot timeline); report saved on the USB data partition
@@ -107,7 +109,7 @@ cmd_restart() {
   rm -f "$RUN/inferenced.error" "$RUN/inferenced.last_error" "$RUN/compute.actual"
   sv restart /run/service/tensor-inferenced >/dev/null
   echo "Inference server restarting with $(env_get MODEL_NAME) on $(cat "$RUN/compute" 2>/dev/null). Watch it with: tensor status"
-  echo "(Network and Wi-Fi changes apply on the next boot.)"
+  echo "(Network changes apply on the next boot; for Wi-Fi now: tensor wifi.)"
 }
 
 cmd_config() {
@@ -205,6 +207,134 @@ cmd_chat() {
   echo
 }
 
+# --- Wi-Fi --------------------------------------------------------------------------
+# Set up Wi-Fi on the machine itself: scan, pick, password, connect now, and
+# save it in tensoros.conf for the next boots. Uses the same functions as /init.
+conf_set() {   # conf_set KEY VALUE: replace or add KEY=VALUE (values passed as data, never as code)
+  K=$1 V=$2 awk '
+    BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+    { cr = (sub(/\r$/, "") ? "\r" : cr) }
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { if (!done) print k "=" v cr; done = 1; next }
+    { print $0 cr }
+    END { if (!done) print k "=" v cr }' "$CONF" > "$CONF.new" && mv "$CONF.new" "$CONF"
+}
+wifi_iface() { . /usr/lib/tensoros/tensor-net; wifi_ifaces | head -1; }
+
+cmd_wifi_status() {
+  w=$(wifi_iface)
+  [ -n "$w" ] || { echo "No Wi-Fi hardware with a driver on this machine."; return 1; }
+  ssid=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^ssid=//p')
+  state=$(wpa_cli -p /run/wpa_supplicant -i "$w" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+  addr=$(ip -4 -o addr show "$w" 2>/dev/null | awk '{print $4; exit}')
+  echo "Wi-Fi     : $w ($(basename "$(readlink "/sys/class/net/$w/device/driver" 2>/dev/null)"))"
+  if [ "$state" = COMPLETED ]; then echo "Connected : \"$ssid\" ${addr:-(no address yet)}"; else echo "Connected : no"; fi
+  echo "Saved     : $(sed -n 's/^WIFI_SSID=//p' "$CONF" 2>/dev/null | tr -d '\r' | sed 's/^$/(none)/') (in tensoros.conf)"
+  echo "Network   : $(cat "$RUN/net_status" 2>/dev/null)"
+}
+
+cmd_wifi_scan() {
+  w=$(wifi_iface)
+  [ -n "$w" ] || die "no Wi-Fi hardware with a driver on this machine"
+  . /usr/lib/tensoros/tensor-net
+  echo "Scanning on $w..." >&2
+  wifi_scan "$w" > /tmp/wifi-scan.txt || die "scan failed ($NET_NOTES)"
+  [ -s /tmp/wifi-scan.txt ] || { echo "No networks found."; return 1; }
+  awk -F'|' '{ b = ($1 >= -55) ? "####" : ($1 >= -67) ? "### " : ($1 >= -78) ? "##  " : "#   "
+               s = ($2 == "enterprise") ? "needs a username: not supported yet" : ($2 == "open") ? "open" : "password"
+               printf "%3d  %s  %-32s %s\n", NR, b, substr($3, 1, 32), s }' /tmp/wifi-scan.txt
+}
+
+wifi_apply() {   # wifi_apply SSID PASSWORD COUNTRY: save, validate, connect now if no cable is in use
+  need_data
+  cp "$CONF" "$CONF.bak"
+  conf_set WIFI_SSID "$1"; conf_set WIFI_PASSWORD "$2"
+  [ -n "$3" ] && conf_set WIFI_COUNTRY "$3"
+  sync
+  tmp=$(mktemp -d)
+  if ! TENSOROS_RUN_DIR=$tmp /usr/lib/tensoros/tensor-modeld >/dev/null 2>&1 && grep -q WIFI "$tmp/error" 2>/dev/null; then
+    err=$(cat "$tmp/error"); rm -rf "$tmp"
+    mv "$CONF.bak" "$CONF"; sync
+    die "not saved: $err"
+  fi
+  rm -rf "$tmp" "$CONF.bak"
+  # Regenerate wifi.conf from the saved settings (tensor-modeld writes it).
+  /usr/lib/tensoros/tensor-modeld >/dev/null 2>&1
+  [ -f "$RUN/wifi.conf" ] || die "saved, but no Wi-Fi configuration was produced ($(cat "$RUN/error" 2>/dev/null))"
+  echo "Saved in tensoros.conf: Wi-Fi \"$1\" (used on every boot when no cable is connected)."
+
+  cur=$(cat "$RUN/net_if" 2>/dev/null)
+  if [ -n "$cur" ] && [ ! -e "/sys/class/net/$cur/phy80211" ]; then
+    echo "A cable is in use ($cur), so Wi-Fi isn't switched on now. Unplug it and reboot to use Wi-Fi."
+    return 0
+  fi
+  w=$(wifi_iface)
+  . /usr/lib/tensoros/tensor-net
+  echo "Connecting $w to \"$1\"..."
+  wifi_stop "$w"
+  if wifi_connect "$w"; then
+    ip=$(addr_of "$w")
+    echo "$w $ip (Wi-Fi \"$1\", $(drv_of "$w"))" > "$RUN/net_status"
+    echo "${ip%/*}" > "$RUN/lan_ip"; echo "$w" > "$RUN/net_if"
+    echo "Connected: $ip. The API is at http://${ip%/*}:$(api_port)/v1"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') Wi-Fi set up on the machine: \"$1\" ($ip)" >> "$DATA/.tensoros/events.log" 2>/dev/null
+  else
+    echo "Not connected: $NET_NOTES" >&2
+    echo "NO NETWORK: $NET_NOTES" > "$RUN/net_status"; : > "$RUN/lan_ip"; : > "$RUN/net_if"
+    echo "The setting is saved; check the password and try again (tensor wifi)." >&2
+    return 1
+  fi
+}
+
+read_secret() {   # read_secret PROMPT: a line without echo on a terminal; a plain line from a pipe
+  if [ -t 0 ]; then
+    printf '%s' "$1" >&2; stty -echo 2>/dev/null; IFS= read -r s; stty echo 2>/dev/null; echo >&2
+  else
+    IFS= read -r s
+  fi
+  printf '%s' "$s"
+}
+
+cmd_wifi() {
+  case "$1" in
+    status) cmd_wifi_status ;;
+    scan)   cmd_wifi_scan ;;
+    connect)
+      [ -n "$2" ] || die "usage: tensor wifi connect <network name> [--country XX]  (the password is asked for, or read from stdin)"
+      ssid=$2; country=""
+      [ "$3" = --country ] && country=$(printf '%s' "$4" | tr 'a-z' 'A-Z')
+      pw=$(read_secret "Password for \"$ssid\" (empty for an open network): ")
+      wifi_apply "$ssid" "$pw" "$country" ;;
+    forget)
+      need_data
+      conf_set WIFI_SSID ""; conf_set WIFI_PASSWORD ""; sync
+      echo "Wi-Fi setting removed from tensoros.conf (the current connection stays until reboot)." ;;
+    ''|setup)
+      # Interactive: pick from a scan.
+      [ -t 0 ] || die "usage: tensor wifi [status|scan|connect <name>|forget]"
+      cmd_wifi_status; echo
+      cmd_wifi_scan || true
+      echo
+      printf 'Network number, or a name for a hidden network (Enter to cancel): '
+      IFS= read -r pick
+      [ -n "$pick" ] || { echo "Cancelled."; return 0; }
+      case "$pick" in
+        *[!0-9]*) ssid=$pick; kind=password ;;
+        *) line=$(sed -n "${pick}p" /tmp/wifi-scan.txt 2>/dev/null)
+           [ -n "$line" ] || die "no network number $pick"
+           ssid=${line#*|}; kind=${ssid%%|*}; ssid=${ssid#*|} ;;
+      esac
+      [ "$kind" = enterprise ] && die "\"$ssid\" needs a username (WPA-Enterprise): not supported yet. Use a home network or a phone hotspot."
+      pw=""
+      [ "$kind" = open ] || pw=$(read_secret "Password for \"$ssid\": ")
+      cur_c=$(sed -n 's/^WIFI_COUNTRY=//p' "$CONF" 2>/dev/null | tr -d '\r')
+      printf 'Country code for Wi-Fi channels, e.g. US, IN, DE [%s]: ' "${cur_c:-skip}"
+      IFS= read -r country
+      country=$(printf '%s' "${country:-$cur_c}" | tr 'a-z' 'A-Z')
+      wifi_apply "$ssid" "$pw" "$country" ;;
+    *) die "usage: tensor wifi [status|scan|connect <name> [--country XX]|forget]" ;;
+  esac
+}
+
 cmd_key() {
   [ -f "$RUN/api_key" ] || die "no API key yet (config error? see: tensor status)"
   cat "$RUN/api_key"; echo
@@ -220,7 +350,8 @@ case "$1" in
   restart) cmd_restart ;;
   chat)    cmd_chat ;;
   key)     cmd_key ;;
+  wifi)    shift; cmd_wifi "$@" ;;
   bench)   shift; exec /usr/lib/tensoros/tensor-bench "$@" ;;
-  -h|--help|help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see: tensor help)" ;;
 esac

@@ -93,13 +93,18 @@ uses something else.
 
 ### Wi-Fi
 
+On the machine: press **w** on the status screen (or run `tensor wifi`), pick your
+network from the list, type the password. It connects right away and is saved for
+every later boot. Or put it in `tensoros.conf` before the first boot:
+
 ```
 WIFI_SSID=YourNetworkName
 WIFI_PASSWORD=YourPassword
 WIFI_COUNTRY=US
 ```
-WPA2 and WPA3 are supported. Leave `WIFI_PASSWORD` empty for an open network. A
-connected Ethernet cable always wins.
+WPA2 and WPA3 are supported. Leave `WIFI_PASSWORD` empty for an open network.
+Networks that also ask for a username (WPA-Enterprise, e.g. eduroam) aren't
+supported yet. A connected Ethernet cable always wins.
 
 ## 4. Models
 

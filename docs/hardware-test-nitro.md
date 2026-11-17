@@ -10,9 +10,9 @@ One boot of v0.3 on the Nitro checks everything QEMU can't:
 It also completes the open Phase 2 acceptance items (#1, #2, #3 exFAT, #5, #7 LAN) and the TensorOS half of the memory comparison
 (`docs/benchmarks/2026-11-15-memory-windows-vs-tensoros.md`).
 
-Time: about 30 minutes. You need the USB stick (disk 2, "USB DISK 3.0"), an
-Ethernet cable to your router, and a second device on the same network (phone
-or another PC) for the LAN request.
+Time: about 30 minutes. You need the USB stick (disk 2, "USB DISK 3.0"), a
+network (Wi-Fi with a password, a phone hotspot, or an Ethernet cable), and a
+second device on the same network (phone or another PC) for the LAN request.
 
 ## 1. Build and put v0.3 on the stick (from this laptop, in Windows)
 
@@ -28,15 +28,9 @@ or another PC) for the LAN request.
      the partition v0.2 created. Run it without `-UpdateOS` instead (type
      `ERASE 2`). That **erases the stick**, including the model and API key; it's
      rewritten with v0.3 and the model.
-3. Optional, to test Wi-Fi too: open `tensoros.conf` on the `TENSOR_DATA` drive in
-   Notepad and add (your network's real name and password):
-   ```
-   WIFI_SSID=YourNetworkName
-   WIFI_PASSWORD=YourPassword
-   WIFI_COUNTRY=IN
-   ```
-   An `-UpdateOS` keeps your old `tensoros.conf`, which may still say
-   `GPU_LAYERS=all`. That's fine on the Nitro (it has a supported GPU).
+3. Wi-Fi is set up on the Nitro itself (section 3), nothing to do here. (An
+   `-UpdateOS` keeps your old `tensoros.conf`, which may still say
+   `GPU_LAYERS=all`. That's fine on the Nitro: it has a supported GPU.)
 4. Note the API key: it's in `.tensoros\api_key` on the `TENSOR_DATA` drive (only
    shown on screen on the first boot after a full write).
 5. **Windows half of the memory comparison**, right before rebooting into TensorOS:
@@ -53,7 +47,7 @@ Secure Boot can **stay on** (from v0.3 the stick is signed). No BIOS password an
 no BitLocker suspend are needed: Windows' own boot isn't changed. Still, have the
 BitLocker recovery key at hand, as for any USB boot.
 
-1. Plug in the Ethernet cable.
+1. With a cable: plug it in. With Wi-Fi: nothing to prepare.
 2. If F12 doesn't show a boot menu: in the Acer BIOS (F2), Main tab, turn on
    **F12 Boot Menu**, then save and exit (F10).
 
@@ -78,8 +72,14 @@ BitLocker recovery key at hand, as for any USB boot.
    * `compute`: `GPU: NVIDIA GeForce RTX 5050 ...`.
    * `Secure Boot`: `on (firmware verified shim -> GRUB -> kernel); signed drivers only`.
      This is the first real test of the signed NVIDIA driver with Secure Boot on.
-4. Wait for **"TensorOS API ready"**. Photograph that block. The `Compute :` line
-   should say how many layers are on the GPU: all of them (e.g. `29/29`) for Qwen3 1.7B.
+4. The **status screen** takes over (green **API READY** once the model is loaded).
+   Photograph it. The `Compute` line should say how many layers are on the GPU: all
+   of them (e.g. `29/29`) for Qwen3 1.7B. Press **b** to see the boot screen again.
+   * **No cable? Wi-Fi now:** `Network` says NO NETWORK. Press **w**, pick your
+     network by number, type its password and your country code. It should say
+     `Connected: 192.168.x.x` within ~20 s; the status screen then shows
+     `wlan0 ... (Wi-Fi "...", mt7921e)`. It's saved, so later boots connect by
+     themselves. Photograph it if it fails (the message says why).
 5. **Qwen3 8B** (the new default model; an `-UpdateOS` stick still has only 1.7B).
    In the shell, over the real network:
    ```
@@ -124,8 +124,8 @@ Optional:
   llama-bench -m /data/models/Qwen3-1.7B-Q8_0.gguf -dev none -ngl 0
   ```
   (`tensor status` lists the Vulkan devices; with only the 760M it's `Vulkan0`.)
-* **Wi-Fi:** unplug the cable and reboot (with `WIFI_SSID` set). The banner should
-  show `wlan0 ... (Wi-Fi "YourNetworkName", mt7921e)`.
+* **Wi-Fi after a reboot** (if you set it up with **w**): reboot without a cable;
+  it should connect by itself and show `wlan0 ... (Wi-Fi "YourNetworkName", mt7921e)`.
 
 ## 5. Afterwards
 

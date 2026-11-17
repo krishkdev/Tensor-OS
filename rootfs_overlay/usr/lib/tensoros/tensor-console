@@ -5,7 +5,7 @@
 # keeps a plain shell). Shows what matters at a glance: is the API up, where to
 # connect, which model on which hardware, network, memory, activity. Everything
 # else is one key away:
-#   Enter shell   k API key   c chat   l server log   b boot screen
+#   Enter shell   w Wi-Fi setup   k API key   c chat   l server log   b boot screen
 #   r restart the inference server   p power off
 # It redraws in place every 2 s. The shell returns here when you type `exit`.
 
@@ -110,7 +110,8 @@ draw() {
   esac
   row "Memory"   "$ram${VRAM:+   $VRAM}"
   case "$net" in
-    NO\ NETWORK*) row "Network" "$RED$net$R" ;;
+    NO\ NETWORK*) row "Network" "$RED$net$R"
+                  line "            ${YELLOW}Press w to set up Wi-Fi${R}, or plug in a cable or a USB-tethered phone." ;;
     *)            row "Network" "$net" ;;
   esac
   row "SSH"      "$(val ssh_status)"
@@ -129,7 +130,7 @@ draw() {
     tail -n 4 /data/.tensoros/events.log | tr -d '\r' | while IFS= read -r ev; do line "  $D$(fit "$ev")$R"; done
     rule
   fi
-  line "  $(fit "${B}Enter${R} shell  ${B}k${R} key  ${B}c${R} chat  ${B}l${R} log  ${B}b${R} boot screen  ${B}r${R} restart server  ${B}p${R} power off")"
+  line "  $(fit "${B}Enter${R} shell  ${B}w${R} Wi-Fi  ${B}k${R} key  ${B}c${R} chat  ${B}l${R} log  ${B}b${R} boot  ${B}r${R} restart  ${B}p${R} power off")"
   printf '\e[J'   # clear whatever is below (e.g. after a shorter redraw)
 }
 
@@ -149,6 +150,8 @@ while true; do
              trap - INT QUIT TSTP; bash -l; trap '' INT QUIT TSTP
              printf '\e[2J' ;;
       k|K)   SHOW_KEY=$(( 1 - SHOW_KEY )) ;;
+      w|W)   printf '\e[2J\e[H\e[?25h'; echo "Wi-Fi setup"; echo
+             trap - INT; tensor wifi; trap '' INT; pause; printf '\e[2J' ;;
       c|C)   printf '\e[2J\e[H\e[?25h'; trap - INT; tensor chat; trap '' INT; printf '\e[2J' ;;
       l|L)   printf '\e[2J\e[H\e[?25h'; less +G "$RUN/log/inferenced/current"; printf '\e[2J' ;;
       b|B)   printf '\e[2J\e[H\e[?25h'; less "$RUN/boot-screen.txt"; printf '\e[2J' ;;
