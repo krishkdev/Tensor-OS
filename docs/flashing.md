@@ -4,8 +4,8 @@ TensorOS comes as one image file in two versions:
 
 | Image | Contents | Size to download | Stick |
 |---|---|---|---|
-| `tensoros-<version>-lite.img.xz` | the OS; add your own model | ~0.7 GB | 4 GB or more |
-| `tensoros-<version>-ready.img.xz` | the OS + Qwen3 8B (the default model) | ~5.5 GB | 16 GB or more |
+| `tensoros-<version>-lite.img.xz` | the OS; add your own model | 722 MB (v0.3) | 4 GB or more |
+| `tensoros-<version>-ready.img.xz` | the OS + Qwen3 8B (the default model) | 5.4 GB (v0.3) | 16 GB or more |
 
 Writing the image **erases the whole stick**. Pick the right drive.
 
@@ -41,7 +41,7 @@ xzcat tensoros-<version>-ready.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync sta
 * **The first boot takes a few minutes longer:** TensorOS grows `TENSOR_DATA` to
   use the whole stick (the image only contains as much as it needs). The screen
   says so; don't turn the PC off meanwhile. It needs about as much free RAM as
-  the data on the stick (Ready: ~6 GB + 1 GB). With less, it skips this and tries
+  the data on the stick plus 1 GB (Ready: about 6 GB free RAM; Lite: almost none). With less, it skips this and tries
   again next boot; everything works anyway, only part of the stick is used.
 * Then continue with [quickstart.md](quickstart.md): boot menu, Secure Boot key
   (once per PC), API URL and key on screen.

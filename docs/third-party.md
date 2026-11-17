@@ -36,8 +36,12 @@ license review planned before any public release (CLAUDE.md, Phase 4).
 ## Open items for the license review (before distributing beyond testers)
 
 1. **GPL source offer.** The kernel, BusyBox, GRUB and the GPL/LGPL Ubuntu
-   packages need their corresponding source available to recipients (a source
-   archive next to each release, or a written offer). Not done yet.
+   packages need their corresponding source available to recipients.
+   `scripts/08_collect_sources.sh` now collects it for a release (~800 MB: the
+   kernel at the exact commit with its config, BusyBox, NVIDIA's open kernel
+   modules, and the Ubuntu source package of everything in the image plus GRUB
+   and shim). Still to do: publish it next to every image download (same place,
+   same time), and have the review confirm that's sufficient.
 2. **NVIDIA driver license, clause 2.7:** it excludes "commercial hosting
    services" with the software. Check how this affects paid offerings (it
    shouldn't affect an appliance people run themselves, but get it confirmed).
