@@ -1,5 +1,7 @@
 # Real-hardware test: Acer Nitro ANV16 (RTX 5050)
 
+> For the Debian-based v0.4, use [hardware-test-nitro-v0.4.md](hardware-test-nitro-v0.4.md).
+
 One boot of v0.3 on the Nitro checks everything QEMU can't:
 
 * the GPU path: driver, `-ngl auto` fitting, the RTX 50 CUDA code
