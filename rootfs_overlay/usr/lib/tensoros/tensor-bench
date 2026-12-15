@@ -13,12 +13,19 @@
 #   4. The server is started again: how long loading the model takes
 #   5. The boot timeline of this boot (firmware, when the PC reports it, to API ready)
 #
-# Report: /data/.tensoros/bench/<date>_<machine>_<model>.md (and on screen).
+# Report: /data/.tensoros/bench/<date>_<machine>_<model>.md (and on screen), and
+# the same results as JSON next to it (.json, schema "tensoros-bench/1").
 # Options: --reps N (llama-bench runs, default 5), --requests N (default 20),
 #          --quick (tiny sizes, for the self-test; numbers are meaningless).
+# Environment: TENSOR_BENCH_ENV=vm|physical declares where this runs (default
+# "unverified"). tensor-envdetect adds what it can detect; a "physical"
+# declaration on a detected VM is refused.
 
-RUN=/run/tensoros
-. /usr/lib/tensoros/tensor-svc   # svc_start/svc_stop: runit or systemd
+RUN=/run/tensoros; DATA=/data; LIB=/usr/lib/tensoros
+if [ "${TENSOROS_TEST:-0}" = 1 ]; then   # tests/test_bench.sh only
+  RUN=${TENSOROS_RUN_DIR:-$RUN}; DATA=${TENSOR_DATA_DIR:-$DATA}; LIB=${TENSOROS_LIB_DIR:-$LIB}
+fi
+. "$LIB/tensor-svc"   # svc_start/svc_stop: runit or systemd
 REPS=5; REQUESTS=20; PP=512; TG=128; MAXTOK=128; QUICK=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,10 +40,14 @@ while [ $# -gt 0 ]; do
 done
 ENVIRONMENT=${TENSOR_BENCH_ENV:-unverified}
 case "$ENVIRONMENT" in vm|physical|unverified) ;; *) echo "invalid TENSOR_BENCH_ENV" >&2; exit 2 ;; esac
+set -- $(sh "$LIB/tensor-envdetect" 2>/dev/null); ENV_DETECTED=${1:-unknown}; ENV_EVIDENCE=${2:-}
+if [ "$ENVIRONMENT" = physical ] && [ "$ENV_DETECTED" = vm ]; then
+  echo "TENSOR_BENCH_ENV=physical, but this looks like a virtual machine ($ENV_EVIDENCE)" >&2; exit 2
+fi
 
 die() { echo "tensor bench: $*" >&2; exit 1; }
 say() { echo "  $*" >&2; }
-mountpoint -q /data || die "the USB data partition is not mounted"
+mountpoint -q "$DATA" || die "the USB data partition is not mounted"
 [ -f "$RUN/runtime.env" ] || die "configuration not validated"
 . "$RUN/runtime.env"
 [ -f "$RUN/compute.env" ] && . "$RUN/compute.env"
@@ -71,8 +82,8 @@ mem_sample() {   # 5 samples, 2 s apart -> "ram_used_mb ram_avail_mb vram_used_m
 STAMP=$(date -u '+%Y-%m-%d_%H%M%S')
 MACHINE=$(printf '%s %s' "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" | sed 's/^ *//; s/ *$//')
 SAFE=$(printf '%s_%s' "$MACHINE" "$MODEL_NAME" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | cut -c1-100)
-mkdir -p /data/.tensoros/bench
-OUT="/data/.tensoros/bench/${STAMP}_${SAFE}.md"
+mkdir -p "$DATA/.tensoros/bench"
+OUT="$DATA/.tensoros/bench/${STAMP}_${SAFE}.md"
 ACTUAL=$(cat "$RUN/compute.actual" 2>/dev/null)
 OFF=$(echo "$ACTUAL" | sed -n 's/.*layers on GPU \([0-9]*\)\/[0-9]*.*/\1/p')
 
@@ -131,7 +142,7 @@ wait_api 900 && LOAD=$(awk -v a="$t0" -v b="$(cut -d' ' -f1 /proc/uptime)" 'BEGI
 {
   echo "# TensorOS benchmark: $MACHINE, $MODEL_NAME"
   echo
-  echo "Environment (operator declared): $ENVIRONMENT. Kernel: $(uname -r)."
+  echo "Environment: declared $ENVIRONMENT; detected $ENV_DETECTED${ENV_EVIDENCE:+ ($ENV_EVIDENCE)}. Kernel: $(uname -r)."
   echo
   [ "$QUICK" = 1 ] && { echo "> **--quick run: tiny sizes, the numbers mean nothing.**"; echo; }
   echo "| | |"
@@ -196,9 +207,49 @@ wait_api 900 && LOAD=$(awk -v a="$t0" -v b="$(cut -d' ' -f1 /proc/uptime)" 'BEGI
   echo "_Raw: \`tensor bench\` (tensor-bench); one run. Repeat on several boots for variance before using numbers in claims._"
 } > "$OUT" || die "report write failed"
 
+# Complete = every step produced numbers. Incomplete runs keep their report for
+# diagnosis but exit 1, so automation doesn't take them as results.
+COMPLETE=false
+case "$LOAD" in failed*) ;; *)
+  [ "$fails" -eq 0 ] && [ "$LB_RC" -eq 0 ] && [ -n "$LB" ] && [ -s /tmp/bench.api ] && COMPLETE=true ;;
+esac
+
+# Machine-readable copy of the same results. Missing numbers are null.
+JSON="${OUT%.md}.json"
+jq -n --arg date "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg declared "$ENVIRONMENT" --arg detected "$ENV_DETECTED" \
+  --arg evidence "$ENV_EVIDENCE" --arg quick "$QUICK" --arg release "$(cat /etc/tensoros-release 2>/dev/null)" \
+  --arg kernel "$(uname -r)" --arg machine "$MACHINE" \
+  --arg cpu "$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')" \
+  --arg threads "$(grep -c '^processor' /proc/cpuinfo)" --arg memkb "$(awk '/^MemTotal/ {print $2}' /proc/meminfo)" \
+  --arg gpu "$(cat "$RUN/gpu_status" 2>/dev/null)" --arg compute "$ACTUAL" --arg sb "$(cat "$RUN/secureboot" 2>/dev/null)" \
+  --arg model "$MODEL_NAME" --arg model_bytes "$(stat -c %s "$MODEL_PATH" 2>/dev/null)" --arg context "$CONTEXT" \
+  --arg gpu_layers "$GPU_LAYERS" --arg m "$M_RAM_USED $M_RAM_AVAIL $M_VRAM" --arg b "$B_RAM_USED $B_RAM_AVAIL $B_VRAM" \
+  --arg vram_total "$VRAM_TOTAL" --arg requests "$REQUESTS" --arg fails "$fails" --arg prompt_n "$PROMPT_N" --arg gen_n "$GEN_N" \
+  --arg lat "$LAT" --arg ttft "$TTFT" --arg gen "$GEN" --arg reps "$REPS" --arg lb_rc "$LB_RC" --arg lb "$LB" \
+  --arg load "$LOAD" --arg boot "$(awk '{print $1, $2}' "$RUN/boot_times" 2>/dev/null)" --arg complete "$COMPLETE" '
+  def num: if . == null or . == "" or . == "-" then null else (tonumber? // null) end;
+  def stats: split(" ") | {mean: (.[0] | num), sd: (.[1] | num), min: (.[2] | num), p50: (.[3] | num),
+                           p99: (.[4] | num), max: (.[5] | num), n: (.[6] | num)};
+  def mem: split(" ") | {ram_used_mb: (.[0] | num), ram_available_mb: (.[1] | num), vram_used_mib: (.[2] | num)};
+  { schema: "tensoros-bench/1", date_utc: $date, complete: ($complete == "true"), quick: ($quick == "1"),
+    environment: { declared: $declared, detected: $detected, evidence: $evidence },
+    system: { tensoros: $release, kernel: $kernel, machine: $machine, cpu: $cpu, threads: ($threads | num),
+              ram_kb: ($memkb | num), gpu: $gpu, compute: $compute, secure_boot: $sb },
+    model: { name: $model, size_bytes: ($model_bytes | num), context: ($context | num), gpu_layers: $gpu_layers },
+    memory: { model_loaded: ($m | mem), no_model: ($b | mem), vram_total_mib: ($vram_total | num) },
+    api: { requests: ($requests | num), failed: ($fails | num), prompt_tokens: ($prompt_n | num),
+           generated_tokens: ($gen_n | num), latency_ms: ($lat | stats), ttft_ms: ($ttft | stats),
+           generation_tps: ($gen | stats) },
+    llama_bench: { reps: ($reps | num), exit_code: ($lb_rc | num),
+                   results: [ $lb | split("\n")[] | select(length > 0) | split("|")
+                              | { test: .[0], tps_mean: (.[1] | num), tps_sd: (.[2] | num),
+                                  backend: (if .[4] == "0" then "CPU" else .[3] end), gpu_layers: (.[4] | num) } ] },
+    model_reload_s: ($load | num),
+    boot_times_s: ([ $boot | split("\n")[] | select(length > 0) | split(" ") | { key: .[0], value: (.[1] | num) } ] | from_entries) }
+' > "$JSON" 2>/dev/null || { rm -f "$JSON"; echo "tensor bench: JSON results not written (jq failed)" >&2; }
+
 cat "$OUT"
 echo
-echo "Report saved: ${OUT#/data/} (on the USB data partition)"
-# Keep the report for diagnosis but signal incomplete runs to automation.
-case "$LOAD" in failed*) exit 1 ;; esac
-[ "$fails" -eq 0 ] && [ "$LB_RC" -eq 0 ] && [ -n "$LB" ] && [ -s /tmp/bench.api ]
+echo "Report saved: ${OUT#$DATA/} (on the USB data partition)"
+[ -f "$JSON" ] && echo "JSON saved: ${JSON#$DATA/}"
+[ "$COMPLETE" = true ]

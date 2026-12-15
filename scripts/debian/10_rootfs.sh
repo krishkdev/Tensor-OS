@@ -51,7 +51,7 @@ for d in lib lib64 bin sbin; do
 done
 # TensorOS tools shared with stage 1 (they run unchanged under systemd) ...
 SHARED="usr/bin/tensor usr/lib/tensoros/tensor-modeld usr/lib/tensoros/tensor-compute
-  usr/lib/tensoros/tensor-inferenced usr/lib/tensoros/tensor-bench usr/lib/tensoros/tensor-console
+  usr/lib/tensoros/tensor-inferenced usr/lib/tensoros/tensor-bench usr/lib/tensoros/tensor-envdetect usr/lib/tensoros/tensor-console
   usr/lib/tensoros/tensor-svc usr/share/tensoros/tensoros.conf.default etc/tensoros-banner etc/hostname etc/hosts"
 for f in $SHARED; do
   install -D -m 0644 "$REPO_DIR/rootfs_overlay/$f" "$STAGE/$f"

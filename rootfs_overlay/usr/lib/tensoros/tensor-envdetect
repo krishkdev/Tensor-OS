@@ -1,0 +1,44 @@
+#!/bin/sh
+# tensor-envdetect: is this a virtual machine? For labelling benchmark results
+# (tensor bench). Prints one line: "<vm|physical|unknown> <evidence>".
+#
+#   vm        positive evidence of a hypervisor (systemd-detect-virt, the CPU's
+#             "hypervisor" flag, or a VM vendor in the firmware's DMI table)
+#   physical  none of that, and the CPU flags and DMI table could be read. A
+#             hypervisor can hide itself, so this is evidence, not proof:
+#             physical results still need the operator to say so.
+#   unknown   not enough to tell (no CPU flags or no DMI table)
+#
+# POSIX sh, BusyBox or GNU. Test overrides: TENSOROS_CPUINFO, TENSOROS_DMI_DIR,
+# TENSOROS_DETECT_VIRT (command; empty = don't use one).
+
+CPUINFO=${TENSOROS_CPUINFO:-/proc/cpuinfo}
+DMI=${TENSOROS_DMI_DIR:-/sys/class/dmi/id}
+DETECT_VIRT=${TENSOROS_DETECT_VIRT-systemd-detect-virt}
+
+if [ -n "$DETECT_VIRT" ] && command -v "$DETECT_VIRT" >/dev/null 2>&1; then
+  v=$("$DETECT_VIRT" 2>/dev/null)
+  case "$v" in
+    ''|none) ;;
+    *) echo "vm systemd-detect-virt=$v"; exit 0 ;;
+  esac
+fi
+
+if grep -qw hypervisor "$CPUINFO" 2>/dev/null; then
+  echo "vm cpu-flag=hypervisor"; exit 0
+fi
+
+dmi=""
+for f in sys_vendor product_name board_vendor bios_vendor; do
+  [ -r "$DMI/$f" ] && dmi="$dmi $(tr -d '\n' < "$DMI/$f" 2>/dev/null)"
+done
+case "$dmi" in
+  *QEMU*|*KVM*|*VirtualBox*|*innotek*|*VMware*|*Xen*|*Bochs*|*Parallels*|*"Virtual Machine"*|*BHYVE*|*"Google Compute Engine"*|*"Amazon EC2"*)
+    echo "vm dmi=$(echo $dmi | tr ' ' '_' | cut -c1-80)"; exit 0 ;;
+esac
+
+if grep -q '^flags' "$CPUINFO" 2>/dev/null && [ -n "$(echo $dmi)" ]; then
+  echo "physical no-hypervisor-flag,dmi=$(echo $dmi | tr ' ' '_' | cut -c1-80)"
+else
+  echo "unknown no-cpu-flags-or-dmi"
+fi
