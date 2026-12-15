@@ -13,6 +13,10 @@
 #   BUILD_DIR, JOBS        see common.sh
 #   BUSYBOX_VERSION        default 1.36.1
 #   BUSYBOX_SHA256         expected tarball checksum
+#   SOURCE_DATE_EPOCH      timestamp for BusyBox's build banner and every file in
+#                          the cpio (default: the repo's last commit), so two
+#                          builds of the same inputs give the same bytes
+#                          (scripts/repro_check.sh compares them)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -28,6 +32,9 @@ OUT="$BUILD_DIR/initramfs.cpio.gz"
 KSRC="$BUILD_DIR/linux"
 
 mkdir -p "$DL_DIR" "$TOOLS_DIR"
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -c safe.directory="$REPO_DIR" -C "$REPO_DIR" log -1 --format=%ct 2>/dev/null || true)}"
+[[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || die "SOURCE_DATE_EPOCH not set and no git history to take it from"
+export SOURCE_DATE_EPOCH
 
 # --- 1. BusyBox (static) -----------------------------------------------------------------
 tarball="$DL_DIR/busybox-${BUSYBOX_VERSION}.tar.bz2"
@@ -41,7 +48,9 @@ echo "$BUSYBOX_SHA256  $tarball" | sha256sum -c --quiet - \
 [[ -d "$BB_SRC" ]] || { log "Extracting BusyBox $BUSYBOX_VERSION"; tar -xjf "$tarball" -C "$BUILD_DIR"; }
 
 cd "$BB_SRC"
-if [[ ! -x busybox ]] || ! grep -qx 'CONFIG_STATIC=y' .config 2>/dev/null; then
+# Rebuilt when the timestamp changes too (it is in BusyBox's banner).
+if [[ ! -x busybox ]] || ! grep -qx 'CONFIG_STATIC=y' .config 2>/dev/null \
+   || [[ "$(cat .tensoros-epoch 2>/dev/null)" != "$SOURCE_DATE_EPOCH" ]]; then
   log "Configuring BusyBox (defconfig + static)"
   make -s defconfig >/dev/null
   set_bb() {  # set_bb SYMBOL y|n
@@ -55,6 +64,7 @@ if [[ ! -x busybox ]] || ! grep -qx 'CONFIG_STATIC=y' .config 2>/dev/null; then
   { yes "" || true; } | make -s oldconfig >/dev/null
   log "Building BusyBox with $JOBS jobs"
   make -s -j"$JOBS" busybox 2>&1 | grep -vE 'warning: Using .* in statically linked' || true
+  echo "$SOURCE_DATE_EPOCH" > .tensoros-epoch
 fi
 [[ -x busybox ]] && file busybox | grep -q 'statically linked' || die "static BusyBox build failed"
 install -m 0755 busybox "$BUILD_DIR/busybox-static"
@@ -80,10 +90,13 @@ chmod 0755 "$STAGE1/init"
 sh -n "$STAGE1/init" || die "stage1/init has a syntax error"
 
 # --- 4. Package -----------------------------------------------------------------------
-if command -v zstd >/dev/null; then COMPRESS="zstd -q -T0 -19"; else COMPRESS="gzip -9"; fi
+# Same bytes for the same inputs: fixed timestamps, sorted names, inode numbers
+# renumbered (--reproducible), no name or time in the gzip header (-n).
+if command -v zstd >/dev/null; then COMPRESS="zstd -q -T0 -19"; else COMPRESS="gzip -9 -n"; fi
+find "$STAGE1" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 {
-  "$GEN_INIT_CPIO" <(printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nnod /dev/null 0666 0 0 c 1 3\n')
-  (cd "$STAGE1" && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc --owner=+0:+0)
+  "$GEN_INIT_CPIO" -t "$SOURCE_DATE_EPOCH" <(printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nnod /dev/null 0666 0 0 c 1 3\n')
+  (cd "$STAGE1" && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc --owner=+0:+0 --reproducible)
 } | $COMPRESS > "$OUT.part"
 mv "$OUT.part" "$OUT"
 log "Done: $OUT ($(du -h "$OUT" | cut -f1), ${COMPRESS%% *})"
