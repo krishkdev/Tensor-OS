@@ -18,3 +18,14 @@ case "$BUILD_DIR" in
 esac
 
 mkdir -p "$BUILD_DIR"
+
+# pkg_lock <image.squashfs> <out>: the exact package versions inside an image
+# ("name=version", sorted), to record what a build contained and rebuild it
+# against the same versions (e.g. from snapshot.debian.org / snapshot.ubuntu.com).
+pkg_lock() {
+  unsquashfs -cat "$1" var/lib/dpkg/status 2>/dev/null | awk '
+    /^Package: / { p = $2 } /^Version: / { v = $2 } /^Status: / { s = $0 }
+    /^$/ { if (s ~ / installed$/) print p "=" v; p = v = s = "" }
+    END  { if (s ~ / installed$/) print p "=" v }' | LC_ALL=C sort > "$2"
+  [[ -s "$2" ]]
+}
