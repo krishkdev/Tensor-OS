@@ -10,10 +10,19 @@ always required.
 > automated tests in virtual machines. It has **not yet been verified on real
 > hardware**: GPU acceleration, real network/Wi-Fi chips and Secure Boot key
 > enrollment on a real PC are the next tests. Use it on a network you trust.
+>
+> **Evidence labels.** Every TensorOS measurement in this repository was taken in
+> a **VM** (QEMU/KVM under WSL2). The only physical-hardware numbers are the
+> *Windows* memory baseline on the developer laptop, not TensorOS. Capabilities
+> below describe what is built and VM-tested; on physical hardware they are
+> **unverified** until a report exists in `docs/benchmarks/` or
+> `docs/hardware-reports/`. Release status: [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md).
 
 ## Engineering highlights
 
-- Reproducible kernel, root filesystem and flashable-image build scripts.
+- Scripted, idempotent kernel, root filesystem and flashable-image builds. Bit-for-bit
+  reproducibility is **not** established for the full images (moving kernel branch,
+  changing package mirrors); see [docs/release-validation.md](docs/release-validation.md).
 - Hardware-aware inference selection, persistent model configuration and supervised services.
 - Read-only OS with a writable RAM overlay; model data lives on a separate partition.
 - A newer Debian 13-based v0.4 developer branch of the build system adds systemd, a minimal Wayland desktop and signed A/B updates with rollback. See the [design and test results](docs/design/debian-base.md). This path is UEFI-only and real-hardware validation remains pending.
@@ -38,9 +47,13 @@ flowchart TD
 | Kernel to `/init` (mean) | 4.87 s | 1.90 s | 61% faster |
 | Available RAM after boot (mean) | 3,817 MB | 4,770 MB | +953 MB |
 
-These are CPU-only QEMU/KVM measurements using 6 GB RAM, 4 vCPUs and Qwen3 1.7B Q8_0; four v0.2 runs and three v0.3 runs. Kernel-to-init is not total boot-to-API time. See the [benchmark methodology and caveats](docs/benchmarks/2026-11-15-v0.3-squashfs-vs-v0.2-initramfs.md).
+**Environment: VM.** These are CPU-only QEMU/KVM measurements using 6 GB RAM, 4 vCPUs and Qwen3 1.7B Q8_0; four v0.2 runs and three v0.3 runs. Kernel-to-init is not total boot-to-API time. See the [benchmark methodology and caveats](docs/benchmarks/2026-11-15-v0.3-squashfs-vs-v0.2-initramfs.md).
 
 ## What it does (v0.3 build path)
+
+Built and tested in VMs; GPU, network-chip, firmware and Secure Boot enrollment
+behaviour on physical PCs is unverified. Hardware lists below name the drivers that
+are included, not hardware that has been tested.
 
 * **Uses the best hardware it finds**, and says what it uses: NVIDIA RTX 20-series or
   newer (CUDA), otherwise AMD Radeon or Intel Arc graphics cards (Vulkan), otherwise
@@ -51,10 +64,10 @@ These are CPU-only QEMU/KVM measurements using 6 GB RAM, 4 vCPUs and Qwen3 1.7B 
 * **Predictable:** loads exactly the model you configured; refuses invalid settings
   with a clear message; every boot is identical (the OS is read-only).
 * **Recovers by itself:** restarts the inference server if it crashes; comes back
-  with the same model and key after a reboot.
-* **Boots most PCs:** UEFI with Secure Boot on (enroll the TensorOS key once per PC),
+  with the same model and key after a reboot (verified in VMs).
+* **Designed to boot most PCs** (VM-tested only): UEFI with Secure Boot on (enroll the TensorOS key once per PC),
   UEFI with Secure Boot off, and older legacy-BIOS PCs.
-* **Networks:** Ethernet (Intel, Realtek, Broadcom, Aquantia), USB Ethernet
+* **Network drivers included:** Ethernet (Intel, Realtek, Broadcom, Aquantia), USB Ethernet
   adapters, phone USB tethering, and Wi-Fi (Intel, MediaTek, Realtek, Qualcomm
   ath10k, Broadcom), WPA2/WPA3.
 * **Tools on board:** SSH (key login only), and the `tensor` command: `status`,
