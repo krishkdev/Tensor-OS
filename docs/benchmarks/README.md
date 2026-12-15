@@ -11,6 +11,16 @@ Every number TensorOS uses in docs or marketing comes from a file in this folder
 | Memory with the model loaded and without, API latency p50/p99, time to first token, generation speed, llama-bench (prompt 512 / generate 128, mean ± sd over 5 runs), model load time, boot timeline (UEFI firmware → kernel → `/init` → drivers → data → network → API ready) | TensorOS (console or SSH) | `tensor bench` (report saved in `TENSOR_DATA/.tensoros/bench/`) |
 | Windows baseline: VRAM and RAM held by Windows and your apps, no model | Windows | `scripts\bench\windows_memory.ps1` (saves to `raw/`) |
 
+`tensor bench` also writes the same results as JSON next to the report
+(`.json`, schema `tensoros-bench/1`; missing numbers are `null`, `complete` is
+false and the exit code 1 when a step failed). Every report records the
+environment twice: **declared** by the operator (`TENSOR_BENCH_ENV=vm` or
+`physical`; default `unverified`) and **detected** by `tensor-envdetect`
+(`vm` from systemd-detect-virt, the CPU `hypervisor` flag or a VM vendor in DMI;
+`physical` only means none of these were found; `unknown` otherwise). A
+`physical` declaration on a detected VM is refused. Only results declared
+`physical` and detected `physical` may be quoted as real-hardware numbers.
+
 Both memory tools use the same method: 5 samples, 2 s apart, mean ± sd; VRAM from
 `nvidia-smi` memory.used.
 
