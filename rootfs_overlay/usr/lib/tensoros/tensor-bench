@@ -22,14 +22,17 @@ RUN=/run/tensoros
 REPS=5; REQUESTS=20; PP=512; TG=128; MAXTOK=128; QUICK=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --reps) REPS=$2; shift ;;
-    --requests) REQUESTS=$2; shift ;;
+    --reps|--requests)
+      case "${2:-}" in ''|*[!0-9]*|0*) echo "expected a positive integer after $1" >&2; exit 2 ;; esac
+      if [ "$1" = --reps ]; then REPS=$2; else REQUESTS=$2; fi
+      shift ;;
     --quick) QUICK=1; REPS=1; REQUESTS=2; PP=16; TG=4; MAXTOK=8 ;;
     *) echo "usage: tensor bench [--reps N] [--requests N] [--quick]" >&2; exit 2 ;;
   esac
   shift
 done
-case "$REPS$REQUESTS" in *[!0-9]*) echo "tensor bench: --reps and --requests take numbers" >&2; exit 2 ;; esac
+ENVIRONMENT=${TENSOR_BENCH_ENV:-unverified}
+case "$ENVIRONMENT" in vm|physical|unverified) ;; *) echo "invalid TENSOR_BENCH_ENV" >&2; exit 2 ;; esac
 
 die() { echo "tensor bench: $*" >&2; exit 1; }
 say() { echo "  $*" >&2; }
@@ -65,7 +68,7 @@ mem_sample() {   # 5 samples, 2 s apart -> "ram_used_mb ram_avail_mb vram_used_m
        END { printf "%.0f %.0f %s %s\n", ru / NR, ra / NR, (nv ? sprintf("%.0f", vu / nv) : "-"), (nv ? vt : "-") }' /tmp/bench.mem
 }
 
-STAMP=$(date -u '+%Y-%m-%d_%H%M')
+STAMP=$(date -u '+%Y-%m-%d_%H%M%S')
 MACHINE=$(printf '%s %s' "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" | sed 's/^ *//; s/ *$//')
 SAFE=$(printf '%s_%s' "$MACHINE" "$MODEL_NAME" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | cut -c1-100)
 mkdir -p /data/.tensoros/bench
@@ -100,8 +103,11 @@ PROMPT_N=$(awk 'NR == 1 {print $2}' /tmp/bench.api); GEN_N=$(awk 'NR == 1 {print
 
 # --- 3. Memory without the model, then llama-bench --------------------------------------
 say "3/5 stopping the inference server; memory without a model (10 s)"
-svc_stop >/dev/null 2>&1
+trap 'svc_start >/dev/null 2>&1 || echo "service recovery failed" >&2' EXIT
+trap 'exit 1' HUP INT TERM
+svc_stop >/dev/null 2>&1 || die "could not stop inference service"
 t=0; while pidof llama-server >/dev/null && [ "$t" -lt 30 ]; do sleep 1; t=$((t + 1)); done
+pidof llama-server >/dev/null && die "inference server still running"
 sleep 2
 set -- $(mem_sample); B_RAM_USED=$1; B_RAM_AVAIL=$2; B_VRAM=$3
 
@@ -117,12 +123,15 @@ LB=$(jq -r '.[] | [(if .n_gen > 0 then "tg\(.n_gen)" else "pp\(.n_prompt)" end),
 # --- 4. Model load time -------------------------------------------------------------------
 say "5/5 starting the inference server again (model load time)"
 t0=$(cut -d' ' -f1 /proc/uptime)
-svc_start >/dev/null 2>&1
+svc_start >/dev/null 2>&1 || die "service restart failed"
+trap - EXIT HUP INT TERM
 wait_api 900 && LOAD=$(awk -v a="$t0" -v b="$(cut -d' ' -f1 /proc/uptime)" 'BEGIN {printf "%.1f", b - a}') || LOAD="failed (see tensor logs)"
 
 # --- 5. Report --------------------------------------------------------------------------
 {
   echo "# TensorOS benchmark: $MACHINE, $MODEL_NAME"
+  echo
+  echo "Environment (operator declared): $ENVIRONMENT. Kernel: $(uname -r)."
   echo
   [ "$QUICK" = 1 ] && { echo "> **--quick run: tiny sizes, the numbers mean nothing.**"; echo; }
   echo "| | |"
@@ -185,8 +194,11 @@ wait_api 900 && LOAD=$(awk -v a="$t0" -v b="$(cut -d' ' -f1 /proc/uptime)" 'BEGI
   fi
   echo
   echo "_Raw: \`tensor bench\` (tensor-bench); one run. Repeat on several boots for variance before using numbers in claims._"
-} > "$OUT"
+} > "$OUT" || die "report write failed"
 
 cat "$OUT"
 echo
 echo "Report saved: ${OUT#/data/} (on the USB data partition)"
+# Keep the report for diagnosis but signal incomplete runs to automation.
+case "$LOAD" in failed*) exit 1 ;; esac
+[ "$fails" -eq 0 ] && [ "$LB_RC" -eq 0 ] && [ -n "$LB" ] && [ -s /tmp/bench.api ]
