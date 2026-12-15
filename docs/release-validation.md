@@ -9,6 +9,21 @@ Status is source-only. No new VM boot, inference benchmark or physical hardware 
 
 For both targets use two fresh BUILD_DIR trees and the same captured inputs. Compare image SHA-256 values and unpack differing partitions before claiming reproducibility. Keep signing keys outside these trees. Publish checksums only for tested artifacts.
 
+## Audit follow-up (2026-12-15)
+
+Work on separate branches from `audit/reliability`; each item says how it was checked.
+
+| Area | Finding | Branch | Checked by |
+|---|---|---|---|
+| A/B updates | A bundle with an extra file not listed in the signed manifest (e.g. `zz.squashfs`, which live-boot mounts) was installed. Applying an update while running the non-default copy overwrote the confirmed copy, i.e. the rollback target. `tensor update confirm` exited 1 after success when `/data` was absent. Fixed. | `audit/boot-update-safety` | `tests/test_update.sh` (Unit; 3 cases fail on the old code, 13/13 pass after) |
+| Benchmarks | Results were Markdown only and the environment was declared, never detected. `tensor bench` now writes JSON and records declared and detected (VM/physical/unknown) environment; refuses `physical` on a detected VM. | `audit/benchmark-automation` | `tests/test_bench.sh` end-to-end with stubbed tools (Unit) |
+| Reproducibility | Stage-1 initramfs and static BusyBox differed between two builds of the same inputs. Fixed with `SOURCE_DATE_EPOCH`; `scripts/repro_check.sh` compares two builds. Kernel commit pin, image package lists and checksums added. | `audit/build-reproducibility` | Two builds identical on WSL2 (initramfs + BusyBox). Kernel, rootfs and images not rebuilt (see blockers) |
+
+Still open: confirmation of an update happens when `tensor-boot` finishes, even if the
+configuration or compute check failed and before inference has been proven; full-image
+reproducibility (needs snapshot mirrors and two complete builds); everything on
+physical hardware.
+
 ## Checks on this branch
 
 - Run bash scripts/00_check_env.sh first. This cloud host lacked KVM, QEMU, OVMF, ISO, filesystem and kernel build tools. The stage-1 script built static BusyBox, then stopped at missing kernel source. No flashable release was produced.
