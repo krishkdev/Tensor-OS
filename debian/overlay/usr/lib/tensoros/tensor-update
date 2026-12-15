@@ -19,13 +19,17 @@
 # key=value lines, padded with '#'. Written here directly (no grub-editenv needed).
 
 MEDIUM=/run/live/medium            # the TENSOROS boot partition (mounted by live-boot)
-ENV=$MEDIUM/boot/grub/grubenv
 CERT=/usr/share/tensoros/TensorOS-key.cer
+CMDLINE=/proc/cmdline
+if [ "${TENSOROS_TEST:-0}" = 1 ]; then   # tests/test_update.sh only
+  MEDIUM=${TENSOROS_MEDIUM:-$MEDIUM}; CERT=${TENSOROS_UPDATE_CERT:-$CERT}; CMDLINE=${TENSOROS_CMDLINE:-$CMDLINE}
+fi
+ENV=$MEDIUM/boot/grub/grubenv
 EVENTS=/data/.tensoros/events.log
 
 die() { echo "tensor update: $*" >&2; exit 1; }
-event() { echo "$*"; [ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') update: $*" >> "$EVENTS" 2>/dev/null; }
-booted() { sed -n 's/.*live-media-path=\/live-\([ab]\).*/\1/p' /proc/cmdline; }
+event() { echo "$*"; [ -d /data/.tensoros ] && echo "$(date '+%Y-%m-%d %H:%M:%S') update: $*" >> "$EVENTS" 2>/dev/null; return 0; }
+booted() { sed -n 's/.*live-media-path=\/live-\([ab]\).*/\1/p' "$CMDLINE"; }
 other_of() { [ "$1" = a ] && echo b || echo a; }
 slot_version() { sed -n 's/^set slot_version="\(.*\)"$/\1/p' "$MEDIUM/live-$1/version.cfg" 2>/dev/null; }
 
@@ -64,12 +68,26 @@ cmd_status() {
   esac
 }
 
+sig_ok() {   # sig_ok <dir>: <dir>/manifest.sig is a TensorOS signature over <dir>/manifest
+  [ -f "$CERT" ] || return 1
+  openssl x509 -inform DER -in "$CERT" -pubkey -noout > "$1/.pub.pem" 2>/dev/null \
+    && openssl dgst -sha256 -verify "$1/.pub.pem" -signature "$1/manifest.sig" "$1/manifest" >/dev/null 2>&1
+  r=$?; rm -f "$1/.pub.pem"; return $r
+}
+# Every file in the slot must be listed in the signed manifest: live-boot mounts
+# every *.squashfs in the slot, so an extra unlisted image would run unverified.
+only_listed() {   # only_listed <dir>
+  (cd "$1" && find . -mindepth 1 | sed 's|^\./||') | while IFS= read -r f; do
+    case "$f" in manifest|manifest.sig) [ -f "$1/$f" ] && continue; echo "$f"; continue ;; esac
+    [ -f "$1/$f" ] && [ ! -L "$1/$f" ] && sed 's/^[0-9a-f]\{64\} [ *]//' "$1/manifest" | grep -qxF -- "$f" || echo "$f"
+  done | head -1
+}
+
 verify_bundle() {   # verify_bundle <tar>: signature over the manifest, then print the version
   b=$1; d=$(mktemp -d)
   tar --no-same-owner -xf "$b" -C "$d" manifest manifest.sig version 2>/dev/null || { rm -rf "$d"; die "not a TensorOS update bundle: $b"; }
   [ -f "$CERT" ] || { rm -rf "$d"; die "no TensorOS key in this OS ($CERT)"; }
-  openssl x509 -inform DER -in "$CERT" -pubkey -noout > "$d/pub.pem" 2>/dev/null
-  if ! openssl dgst -sha256 -verify "$d/pub.pem" -signature "$d/manifest.sig" "$d/manifest" >/dev/null 2>&1; then
+  if ! sig_ok "$d"; then
     rm -rf "$d"; die "SIGNATURE INVALID: this update was not signed with the TensorOS key. Not installed."
   fi
   # The version file is listed in the signed manifest too.
@@ -97,6 +115,11 @@ cmd_apply() {
   echo "Signature OK: TensorOS update \"$version\""
 
   cur=$(booted); [ -n "$cur" ] || die "can't tell which copy is running (no live-media-path=/live-a|b)"
+  # The copy written to must not be the confirmed one (grubenv slot, GRUB's
+  # default a): it is where a failed update rolls back to. Booting "the other
+  # installed version" from the menu runs the non-confirmed copy.
+  slot=$(genv_get slot); slot=${slot:-a}
+  [ "$cur" = "$slot" ] || die "this is copy $cur, but copy $slot is the confirmed one (the way back if an update fails). Reboot into copy $slot (the default boot entry), then apply the update."
   new=$(other_of "$cur"); dir="$MEDIUM/live-$new"
   need=$(tar -tvf "$src" | awk '{s += $3} END {print int(s / 1048576) + 16}')
   rw
@@ -108,7 +131,11 @@ cmd_apply() {
   mkdir -p "$dir.new" && rm -rf "$dir.new"/* && tar --no-same-owner --no-same-permissions -xf "$src" -C "$dir.new" \
     || { rm -rf "$dir.new"; die "extracting the update failed"; }
   sync
+  # Check what was extracted, not what was read before: the signature again, every file's checksum, no extra files.
+  sig_ok "$dir.new" || { rm -rf "$dir.new"; die "SIGNATURE INVALID after extraction: not installed"; }
   (cd "$dir.new" && sha256sum -c --quiet manifest) || { rm -rf "$dir.new"; die "a file in the update doesn't match its checksum: not installed"; }
+  extra=$(only_listed "$dir.new")
+  [ -z "$extra" ] || { rm -rf "$dir.new"; die "the update contains a file not in its signed manifest ($extra): not installed"; }
   printf 'set slot_version="%s"\n' "$version" > "$dir.new/version.cfg"
   mv "$dir.new" "$dir" && sync
   # Only now: the next boot tries it.
