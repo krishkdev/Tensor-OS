@@ -1,8 +1,6 @@
 # TensorOS
 
-Turn a PC you already have into a private, OpenAI-compatible AI server. Boot it from
-a USB stick and the API comes up on its own: no installing, no drivers, no setup.
-Unplug the stick and it's your normal PC again.
+A bootable Linux appliance for self-hosted LLM inference. TensorOS turns an existing x86-64 PC into an authenticated, OpenAI-compatible inference server without installing an OS on its internal disk.
 
 TensorOS is a small, read-only Linux appliance that boots straight into
 [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, with an API key
@@ -13,7 +11,36 @@ always required.
 > hardware**: GPU acceleration, real network/Wi-Fi chips and Secure Boot key
 > enrollment on a real PC are the next tests. Use it on a network you trust.
 
-## What it does
+## Engineering highlights
+
+- Reproducible kernel, root filesystem and flashable-image build scripts.
+- Hardware-aware inference selection, persistent model configuration and supervised services.
+- Read-only OS with a writable RAM overlay; model data lives on a separate partition.
+- A newer Debian 13-based v0.4 developer branch of the build system adds systemd, a minimal Wayland desktop and signed A/B updates with rollback. See the [design and test results](docs/design/debian-base.md). This path is UEFI-only and real-hardware validation remains pending.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[USB boot / GRUB] --> B[Linux kernel and early init]
+    B --> C[Read-only SquashFS + RAM overlay]
+    B --> D[Persistent model and configuration partition]
+    C --> E[Compute selection and service supervision]
+    D --> E
+    E --> F[llama-server]
+    F --> G[Authenticated OpenAI-compatible API]
+```
+
+## Measured performance
+
+| Metric | v0.2 initramfs | v0.3 SquashFS | Change |
+| --- | ---: | ---: | ---: |
+| Kernel to `/init` (mean) | 4.87 s | 1.90 s | 61% faster |
+| Available RAM after boot (mean) | 3,817 MB | 4,770 MB | +953 MB |
+
+These are CPU-only QEMU/KVM measurements using 6 GB RAM, 4 vCPUs and Qwen3 1.7B Q8_0; four v0.2 runs and three v0.3 runs. Kernel-to-init is not total boot-to-API time. See the [benchmark methodology and caveats](docs/benchmarks/2026-11-15-v0.3-squashfs-vs-v0.2-initramfs.md).
+
+## What it does (v0.3 build path)
 
 * **Uses the best hardware it finds**, and says what it uses: NVIDIA RTX 20-series or
   newer (CUDA), otherwise AMD Radeon or Intel Arc graphics cards (Vulkan), otherwise
@@ -34,7 +61,7 @@ always required.
   `logs`, `chat`, `pull` (checksum-verified downloads from Hugging Face), `use`,
   `config`, `restart`, `key`.
 
-## Requirements
+## Requirements (v0.3)
 
 * A 64-bit PC (x86-64). RAM: 8 GB for the small model; for the default 8B model on
   the CPU (no GPU), 16 GB (it needs roughly 7–8 GB with the OS; not yet measured).
@@ -44,7 +71,7 @@ always required.
 * A USB stick of 16 GB or more (8 GB for the OS without the default models).
 * Ethernet, or a supported Wi-Fi chip.
 
-## Build and write a stick
+## Build and write a stick (v0.3)
 
 TensorOS builds on Linux (developed on WSL2 Ubuntu 24.04). Build artifacts go to
 `~/tensoros-build`, never into the repository.
@@ -71,6 +98,10 @@ scripts\write_usb.ps1 -DiskNumber <n>
 
 Then follow [docs/quickstart.md](docs/quickstart.md): boot, find the API URL and key
 on screen, and connect.
+
+## Validation and open work
+
+The [v0.4 design report](docs/design/debian-base.md) documents QEMU checks for partition expansion, Secure Boot, tampered update rejection and rollback. Physical GPU acceleration, Wi-Fi, real USB boot and LAN access remain open validation items. See the [v0.4 hardware test plan](docs/hardware-test-nitro-v0.4.md).
 
 ## Documentation
 
