@@ -9,6 +9,11 @@
 #   KERNEL_BRANCH   stable branch to clone (default linux-6.6.y)
 #   KERNEL_REPO     git URL (default kernel.org stable tree)
 #   UPDATE=1        pull the latest commit on KERNEL_BRANCH before building
+#   KERNEL_COMMIT   full commit id to build exactly (fetched by id; the branch
+#                   head otherwise moves). The commit built is always recorded
+#                   in $BUILD_DIR/kernel.commit.
+#   SOURCE_DATE_EPOCH  if set, the kernel's build timestamp/user/host are fixed
+#                   (KBUILD_BUILD_*) so the version banner doesn't vary
 #   JOBS            parallel make jobs (default nproc)
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -33,8 +38,22 @@ else
   log "Reusing existing source in $KSRC (set UPDATE=1 to pull)"
 fi
 
+if [[ -n "${KERNEL_COMMIT:-}" ]]; then
+  [[ "$KERNEL_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "KERNEL_COMMIT must be a full 40-character commit id"
+  if [[ "$(git -C "$KSRC" rev-parse HEAD)" != "$KERNEL_COMMIT" ]]; then
+    log "Fetching kernel commit $KERNEL_COMMIT"
+    git -C "$KSRC" fetch --depth 1 origin "$KERNEL_COMMIT" && git -C "$KSRC" checkout -q --detach FETCH_HEAD \
+      || die "could not fetch kernel commit $KERNEL_COMMIT"
+  fi
+  [[ "$(git -C "$KSRC" rev-parse HEAD)" == "$KERNEL_COMMIT" ]] || die "kernel source is not at $KERNEL_COMMIT"
+fi
+git -C "$KSRC" rev-parse HEAD > "$BUILD_DIR/kernel.commit"
+if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+  export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH")" KBUILD_BUILD_USER=tensoros KBUILD_BUILD_HOST=tensoros
+fi
+
 cd "$KSRC"
-log "Kernel version: $(make -s kernelversion)"
+log "Kernel version: $(make -s kernelversion) (commit $(cat "$BUILD_DIR/kernel.commit"))"
 
 # --- 2. Configure ---------------------------------------------------------------
 log "Generating x86_64_defconfig"

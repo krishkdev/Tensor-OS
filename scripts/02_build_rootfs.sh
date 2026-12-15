@@ -188,5 +188,7 @@ rm -f "$OUT"
 sqfstar -comp zstd -Xcompression-level 15 -b 1M -quiet "$OUT" < "$TAR" > "$BUILD_DIR/sqfstar.log" 2>&1 \
   || { tail -n 20 "$BUILD_DIR/sqfstar.log" >&2; die "sqfstar failed"; }
 rm -f "$TAR"
+pkg_lock "$OUT" "$BUILD_DIR/rootfs.packages.lock" || warn "could not list the image's packages"
+sha256sum "$OUT" | sed "s|  .*/|  |" > "$OUT.sha256"
 
 log "Done: $OUT ($(du -h "$OUT" | cut -f1)), Ubuntu $SUITE + ${#PKGS[@]} packages + ${STAGES:-no stages}"

@@ -130,4 +130,6 @@ rm -f "$OUT/filesystem.squashfs"
 sqfstar -comp zstd -Xcompression-level 15 -quiet "$OUT/filesystem.squashfs" < "$TAR" \
   || die "sqfstar failed"
 rm -f "$TAR"
+pkg_lock "$OUT/filesystem.squashfs" "$OUT/packages.lock" || warn "could not list the image's packages"
+(cd "$OUT" && sha256sum filesystem.squashfs vmlinuz initrd.img > SHA256SUMS.build)
 log "Done: $OUT/filesystem.squashfs ($(du -h "$OUT/filesystem.squashfs" | cut -f1)), kernel $(cat "$OUT/kernel.release"), Debian $DEB_SUITE"
